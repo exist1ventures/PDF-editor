@@ -113,4 +113,37 @@ describe('Phase 3: Original text editing (stext -> text-only redaction -> Noto S
 
     engine.destroy();
   });
+
+  it('replaces original text accurately on a 90-degree rotated page and supports Undo back to original text', async () => {
+    const { rotatePageBy90 } = await import('../src/core/pageOps');
+    const { DocumentHistory } = await import('../src/core/history');
+
+    const eng = PdfEditorEngine.open(samplePdf, fontBytes);
+    rotatePageBy90(eng, 0, 90);
+    const rotatedBytes = eng.exportBytes();
+    eng.destroy();
+
+    const history = new DocumentHistory(rotatedBytes, '회전 상태');
+    const engRot = PdfEditorEngine.open(history.current(), fontBytes);
+    const lines = extractTextLines(engRot, 0);
+    const target = lines.find((l) => l.text.includes('원래 한글'))!;
+    expect(target).toBeTruthy();
+
+    replaceTextLine(engRot, 0, target, '회전 페이지 수정 완료');
+    const editedBytes = engRot.exportBytes();
+    history.push(editedBytes, '글자 고치기');
+    engRot.destroy();
+
+    const docAfter = new mupdf.PDFDocument(editedBytes);
+    const afterText = readPageText(docAfter, 0);
+    expect(afterText).toContain('회전 페이지 수정 완료');
+    expect(afterText).not.toContain('원래 한글 제목입니다');
+    docAfter.destroy();
+
+    // Undo restores exact original text before redaction
+    const restoredBytes = history.undo()!;
+    const docUndo = new mupdf.PDFDocument(restoredBytes);
+    expect(readPageText(docUndo, 0)).toContain('원래 한글 제목입니다');
+    docUndo.destroy();
+  });
 });

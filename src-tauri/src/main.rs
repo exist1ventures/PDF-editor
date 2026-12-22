@@ -17,26 +17,59 @@ fn normalize_for_compare(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-#[tauri::command]
-fn read_binary_file(path: String) -> Result<Response, String> {
-    let p = PathBuf::from(&path);
-    if !p.is_file() {
-        return Err(format!("파일을 찾을 수 없습니다: {path}"));
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut table = [255u8; 256];
+    for (i, &b) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        .iter()
+        .enumerate()
+    {
+        table[b as usize] = i as u8;
     }
-    let bytes = fs::read(&p).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
-    Ok(Response::new(bytes))
+
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.len() % 4 != 0 {
+        return Err("잘못된 인코딩 데이터입니다.".into());
+    }
+
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let mut vals = [0u8; 4];
+        let mut pad = 0;
+        for (i, &ch) in chunk.iter().enumerate() {
+            if ch == b'=' {
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                let v = table[ch as usize];
+                if v == 255 {
+                    return Err("인코딩 문자열에 허용되지 않은 문자가 있습니다.".into());
+                }
+                vals[i] = v;
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pad < 1 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+    }
+    Ok(out)
 }
 
-#[tauri::command]
-fn write_pdf_safe(
-    target_path: String,
-    source_path: Option<String>,
-    bytes: Vec<u8>,
+fn write_pdf_bytes_atomic(
+    target_path: &str,
+    source_path: Option<&str>,
+    bytes: &[u8],
 ) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("저장할 PDF 데이터가 비어 있습니다.".into());
     }
-    let target = PathBuf::from(&target_path);
+    let target = PathBuf::from(target_path);
     if let Some(src) = source_path {
         let src_trimmed = src.trim();
         if !src_trimmed.is_empty() {
@@ -63,13 +96,33 @@ fn write_pdf_safe(
         .ok_or_else(|| "파일 이름이 올바르지 않습니다.".to_string())?;
     let tmp_path = parent.join(format!(".{file_name}.pdfeditor.tmp.{}", std::process::id()));
 
-    fs::write(&tmp_path, &bytes).map_err(|e| format!("임시 파일 쓰기 실패: {e}"))?;
+    fs::write(&tmp_path, bytes).map_err(|e| format!("임시 파일 쓰기 실패: {e}"))?;
     if let Err(e) = fs::rename(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("파일 저장 실패: {e}"));
     }
 
     Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn read_binary_file(path: String) -> Result<Response, String> {
+    let p = PathBuf::from(&path);
+    if !p.is_file() {
+        return Err(format!("파일을 찾을 수 없습니다: {path}"));
+    }
+    let bytes = fs::read(&p).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn write_pdf_safe(
+    target_path: String,
+    source_path: Option<String>,
+    bytes_base64: String,
+) -> Result<String, String> {
+    let bytes = decode_base64(&bytes_base64)?;
+    write_pdf_bytes_atomic(&target_path, source_path.as_deref(), &bytes)
 }
 
 fn main() {
@@ -102,4 +155,45 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_base64_cleanly() {
+        assert_eq!(decode_base64("JVBERi0xLjc=").unwrap(), b"%PDF-1.7");
+        assert!(decode_base64("!!!").is_err());
+    }
+
+    #[test]
+    fn refuses_overwriting_original_pdf() {
+        let dir = std::env::temp_dir().join(format!("pdf-editor-rust-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let orig = dir.join("sample.pdf");
+        fs::write(&orig, b"%PDF-1.7 original").unwrap();
+
+        let err = write_pdf_bytes_atomic(
+            orig.to_str().unwrap(),
+            Some(orig.to_str().unwrap()),
+            b"%PDF-1.7 edited",
+        )
+        .unwrap_err();
+        assert!(err.contains("원본 PDF"));
+        assert_eq!(fs::read(&orig).unwrap(), b"%PDF-1.7 original");
+
+        let copy = dir.join("sample-편집.pdf");
+        let saved = write_pdf_bytes_atomic(
+            copy.to_str().unwrap(),
+            Some(orig.to_str().unwrap()),
+            b"%PDF-1.7 edited",
+        )
+        .unwrap();
+        assert!(saved.ends_with("sample-편집.pdf"));
+        assert_eq!(fs::read(&copy).unwrap(), b"%PDF-1.7 edited");
+        assert_eq!(fs::read(&orig).unwrap(), b"%PDF-1.7 original");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
