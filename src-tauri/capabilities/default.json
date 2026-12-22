@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "Offline local file dialog capability for PDF editor",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}
