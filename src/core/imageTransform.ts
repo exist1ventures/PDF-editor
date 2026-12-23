@@ -65,20 +65,28 @@ export function moveCropEdge(
   return clampCropRect(next, bounds, min);
 }
 
-/** Map a crop rect (page points, y down) on an image drawn into `bounds` to integer source pixels. */
+/** Map the displayed crop (page points, y down) back to unrotated source pixels. */
 export function cropToSourcePixels(
   crop: RectTuple,
   bounds: RectTuple,
   imgWidth: number,
   imgHeight: number,
+  rotation: 0 | 90 | 180 | 270 = 0,
 ): { x: number; y: number; width: number; height: number } {
   const [bx0, by0, bx1, by1] = bounds;
   const c = clampCropRect(crop, bounds, 0);
-  const fx = imgWidth / Math.max(1e-6, bx1 - bx0);
-  const fy = imgHeight / Math.max(1e-6, by1 - by0);
-  const x = Math.max(0, Math.min(imgWidth - 1, Math.floor((c[0] - bx0) * fx + 1e-6)));
-  const y = Math.max(0, Math.min(imgHeight - 1, Math.floor((c[1] - by0) * fy + 1e-6)));
-  const xEnd = Math.max(x + 1, Math.min(imgWidth, Math.ceil((c[2] - bx0) * fx - 1e-6)));
-  const yEnd = Math.max(y + 1, Math.min(imgHeight, Math.ceil((c[3] - by0) * fy - 1e-6)));
+  const width = Math.max(1e-6, bx1 - bx0);
+  const height = Math.max(1e-6, by1 - by0);
+  let [left, top, right, bottom] = [
+    (c[0] - bx0) / width, (c[1] - by0) / height,
+    (c[2] - bx0) / width, (c[3] - by0) / height,
+  ];
+  if (rotation === 90) [left, top, right, bottom] = [top, 1 - right, bottom, 1 - left];
+  if (rotation === 180) [left, top, right, bottom] = [1 - right, 1 - bottom, 1 - left, 1 - top];
+  if (rotation === 270) [left, top, right, bottom] = [1 - bottom, left, 1 - top, right];
+  const x = Math.max(0, Math.min(imgWidth - 1, Math.floor(left * imgWidth + 1e-6)));
+  const y = Math.max(0, Math.min(imgHeight - 1, Math.floor(top * imgHeight + 1e-6)));
+  const xEnd = Math.max(x + 1, Math.min(imgWidth, Math.ceil(right * imgWidth - 1e-6)));
+  const yEnd = Math.max(y + 1, Math.min(imgHeight, Math.ceil(bottom * imgHeight - 1e-6)));
   return { x, y, width: xEnd - x, height: yEnd - y };
 }

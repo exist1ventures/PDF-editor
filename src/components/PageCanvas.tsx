@@ -229,7 +229,7 @@ export function PageCanvas({
 
   const startCrop = (annotIndex: number) => {
     const target = annotations[annotIndex];
-    if (!target || target.kind !== 'Stamp') return;
+    if (!target?.isImageStamp) return;
     setDraft(null);
     setCropSession({ annotIndex, bounds: target.bounds, crop: target.bounds });
   };
@@ -468,7 +468,7 @@ export function PageCanvas({
     const hitIdx = hitTestAnnot(pt);
     if (hitIdx === null) return;
     const target = annotations[hitIdx];
-    if (target.kind === 'Stamp' && tool === 'select') {
+    if (target.isImageStamp && tool === 'select') {
       onSelectAnnot(hitIdx);
       startCrop(hitIdx);
       return;
@@ -587,7 +587,7 @@ export function PageCanvas({
           const [x0, y0, x1, y1] = resizing ?? sel.bounds;
           if (cropSession) return null;
           const hs = 8 / zoom;
-          const showHandles = sel.kind === 'Stamp' && tool === 'select';
+          const showHandles = sel.isImageStamp && tool === 'select';
           return (
             <>
               <rect

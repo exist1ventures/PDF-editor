@@ -1103,7 +1103,7 @@ export function App() {
             </div>
           )}
 
-          {selectedAnnot?.kind === 'Stamp' && selectedAnnotIndex !== null && (
+          {selectedAnnot?.isImageStamp && selectedAnnotIndex !== null && (
             <button
               type="button"
               className="tool-btn outline"

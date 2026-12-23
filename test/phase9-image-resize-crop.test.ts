@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as mupdf from 'mupdf';
 import { createSampleFixturePdf, loadBundledFontBytes } from '../scripts/generate-test-pdf';
 import { PdfEditorEngine, type RectTuple } from '../src/core/pdfEngine';
+import { rotatePageBy90 } from '../src/core/pageOps';
 import {
   clampCropRect,
   cropToSourcePixels,
@@ -123,6 +124,42 @@ describe('Phase 9: placed image resize + crop persist in saved PDF', () => {
     expect(pixelAt(doc, 379, 610)).toEqual([255, 255, 255]); // soft mask kept: transparent column shows page
     expect(pixelAt(doc, 320, 610)).toEqual([255, 255, 255]); // cropped-away red is gone
     doc.destroy();
+  });
+
+  it.each([90, 180, 270])('keeps the chosen visible pixels after a %d° page rotation and export', (rotation) => {
+    const engine = PdfEditorEngine.open(samplePdf, fontBytes);
+    const stamp = engine.addImageStamp(0, { rect: [300, 600, 380, 640], imageBytes: quadrantPng() });
+    for (let angle = 0; angle < rotation; angle += 90) rotatePageBy90(engine, 0);
+    const [left, top, right, bottom] = engine.listAnnotations(0)[stamp.index].bounds;
+    const halfX = (left + right) / 2;
+    const halfY = (top + bottom) / 2;
+    const keep: RectTuple = rotation === 90 ? [halfX, halfY, right, bottom]
+      : rotation === 180 ? [left, halfY, halfX, bottom] : [left, top, halfX, halfY];
+    const x = (keep[0] + keep[2]) / 2;
+    const y = (keep[1] + keep[3]) / 2;
+    expect(pixelAt(engine.doc, x, y)).toEqual([0, 0, 255]);
+    engine.cropImageStamp(0, stamp.index, keep);
+    const saved = new mupdf.PDFDocument(engine.exportBytes());
+    expect(saved.loadPage(0).getAnnotations()[stamp.index].getRect()).toEqual(keep);
+    expect(pixelAt(saved, x, y)).toEqual([0, 0, 255]);
+    saved.destroy();
+    engine.destroy();
+  });
+
+  it('flags only image stamps as eligible for the image tools after reopening', () => {
+    const engine = PdfEditorEngine.open(samplePdf, fontBytes);
+    const image = engine.addImageStamp(0, { rect: [300, 600, 380, 640], imageBytes: quadrantPng() });
+    const standard = engine.loadPage(0).createAnnotation('Stamp');
+    standard.setRect([100, 100, 160, 130]);
+    standard.update();
+    const saved = PdfEditorEngine.open(engine.exportBytes(), fontBytes);
+    expect(saved.listAnnotations(0)[image.index].isImageStamp).toBe(true);
+    const genericStamp = saved.listAnnotations(0)[image.index + 1];
+    expect(genericStamp.kind).toBe('Stamp');
+    expect(genericStamp.isImageStamp).toBe(false);
+    expect(() => saved.cropImageStamp(0, genericStamp.index, [100, 100, 125, 125])).toThrow();
+    saved.destroy();
+    engine.destroy();
   });
 
   it('rejects crop on non-image annotations', () => {

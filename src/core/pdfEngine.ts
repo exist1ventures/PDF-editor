@@ -37,6 +37,7 @@ export interface AnnotationRecord {
   contents?: string;
   fontSize?: number;
   richText?: RichTextDoc;
+  isImageStamp?: boolean;
   lineStart?: PointTuple;
   lineEnd?: PointTuple;
   lineEndingEnd?: string;
@@ -97,6 +98,12 @@ function toRgbColor(color: mupdf.AnnotColor | undefined): RgbColor {
   if (color.length === 3) return [color[0], color[1], color[2]];
   const [c, m, y, k] = color;
   return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
+}
+
+// MuPDF uses the I resource for image stamps created by addImageStamp.
+function stampImageRef(annot: mupdf.PDFAnnotation): mupdf.PDFObject | null {
+  const ref = annot.getObject().get('AP', 'N', 'Resources', 'XObject', 'I');
+  return !ref.isNull() && ref.get('Subtype').asName() === 'Image' ? ref : null;
 }
 
 function normalizeRotation(raw: number): 0 | 90 | 180 | 270 {
@@ -494,6 +501,7 @@ export class PdfEditorEngine {
       contents,
       fontSize,
       richText,
+      isImageStamp: kind === 'Stamp' && stampImageRef(annot) !== null,
       lineStart,
       lineEnd,
       lineEndingEnd,
@@ -655,27 +663,13 @@ export class PdfEditorEngine {
     if (!annot || annot.getType() !== 'Stamp') {
       throw new Error(`자를 그림을 찾을 수 없습니다 (index=${annotIndex}).`);
     }
-    const refs: mupdf.PDFObject[] = [];
-    try {
-      annot
-        .getObject()
-        .get('AP')
-        .get('N')
-        .get('Resources')
-        .get('XObject')
-        .forEach((v) => {
-          if (v.get('Subtype').isName() && v.get('Subtype').asName() === 'Image') refs.push(v);
-        });
-    } catch {
-      // no appearance image: handled below
-    }
-    if (refs.length === 0) {
-      throw new Error('이 도장에는 자를 수 있는 그림이 없습니다.');
-    }
+    const imageRef = stampImageRef(annot);
+    if (!imageRef) throw new Error('이 도장에는 자를 수 있는 그림이 없습니다.');
     const bounds = annot.getRect() as RectTuple;
     const rect = clampCropRect(crop, bounds);
-    const src = this.doc.loadImage(refs[0]);
-    const px = cropToSourcePixels(rect, bounds, src.getWidth(), src.getHeight());
+    const src = this.doc.loadImage(imageRef);
+    const rotation = this.getPageMeta(pageIndex).rotation;
+    const px = cropToSourcePixels(rect, bounds, src.getWidth(), src.getHeight(), rotation);
     const srcMask = src.getMask();
     const maskPix = srcMask ? cropPixmap(srcMask.toPixmap(), px) : null;
     const mask = maskPix ? new mupdf.Image(maskPix) : undefined;
