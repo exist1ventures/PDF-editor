@@ -1,12 +1,19 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import type { OcrLine } from '../core/ocr';
+import type { ExtraFontBytes } from '../core/pdfEngine';
 import { assertNotOriginalPath, defaultEditedFilePath } from '../core/saveGuard';
 
 export interface OpenedFile {
   path: string;
   name: string;
   bytes: Uint8Array;
+}
+
+export interface BundledFontSet {
+  regular: Uint8Array;
+  extra: ExtraFontBytes;
 }
 
 export function isTauriRuntime(): boolean {
@@ -16,6 +23,15 @@ export function isTauriRuntime(): boolean {
 function fileNameFromPath(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/');
   return normalized.split('/').pop() || filePath;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 async function readLocalBytes(filePath: string): Promise<Uint8Array> {
@@ -62,15 +78,6 @@ export async function pickImageFile(): Promise<OpenedFile | null> {
   return pickBrowserFile('image/png,image/jpeg');
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
 export async function savePdfAsDialog(
   bytes: Uint8Array,
   sourcePath: string | null,
@@ -98,7 +105,6 @@ export async function savePdfAsDialog(
     return targetPath;
   }
 
-  // Browser preview fallback (triggers download; never overwrites original)
   const blob = new Blob([bytes.slice()], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -109,13 +115,35 @@ export async function savePdfAsDialog(
   return fileNameFromPath(defaultPath);
 }
 
-export async function loadBundledFontInBrowser(): Promise<Uint8Array> {
-  const res = await fetch('/fonts/NotoSansKR.ttf');
+async function fetchLocalAssetBytes(assetPath: string): Promise<Uint8Array> {
+  const res = await fetch(assetPath);
   if (!res.ok) {
-    throw new Error(`내장 한글 글꼴을 불러오지 못했습니다 (${res.status}).`);
+    throw new Error(`내장 리소스를 불러오지 못했습니다: ${assetPath} (${res.status})`);
   }
   const buf = await res.arrayBuffer();
   return new Uint8Array(buf);
+}
+
+export async function loadBundledFontSetInBrowser(): Promise<BundledFontSet> {
+  const [regular, bold, serif, mono] = await Promise.all([
+    fetchLocalAssetBytes('/fonts/NotoSansKR.ttf'),
+    fetchLocalAssetBytes('/fonts/IBMPlexSansKR-Bold.ttf').catch(() => undefined),
+    fetchLocalAssetBytes('/fonts/NanumMyeongjo-Regular.ttf').catch(() => undefined),
+    fetchLocalAssetBytes('/fonts/NanumGothicCoding-Regular.ttf').catch(() => undefined),
+  ]);
+  return {
+    regular,
+    extra: { bold, serif, mono },
+  };
+}
+
+export async function runOfflineVisionOcr(pagePngBytes: Uint8Array): Promise<OcrLine[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invoke<OcrLine[]>('run_vision_ocr', {
+    imagePngBase64: uint8ToBase64(pagePngBytes),
+  });
 }
 
 export async function subscribeFileOpenEvent(

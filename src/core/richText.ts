@@ -364,16 +364,17 @@ function rgbToCss(color: RgbColor): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-export function richTextToHtml(doc: RichTextDoc): string {
+export function richTextToHtml(doc: RichTextDoc, zoom = 1): string {
   if (doc.runs.length === 0) return '';
   return doc.runs
     .map((run) => {
       const decorations: string[] = [];
       if (run.underline) decorations.push('underline');
       if (run.strike) decorations.push('line-through');
+      const scaledPx = Number((run.fontSize * zoom).toFixed(2));
       const styles = [
         `font-family:${FONT_FAMILY_CSS[run.fontFamily]}`,
-        `font-size:${run.fontSize}px`,
+        `font-size:${scaledPx}px`,
         `font-weight:${run.bold ? 700 : 400}`,
         `font-style:${run.italic ? 'italic' : 'normal'}`,
         `color:${rgbToCss(run.color)}`,

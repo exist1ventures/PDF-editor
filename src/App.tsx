@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DocumentHistory } from './core/history';
 import { SCANNED_PAGE_GUIDE } from './core/limits';
+import { applyOcrAsEditableBoxes, applyOcrInvisibleTextLayer, type OcrLine } from './core/ocr';
 import {
   deletePageAt,
   extractSelectedPages,
@@ -9,6 +10,7 @@ import {
   reorderPage,
   rotatePageBy90,
 } from './core/pageOps';
+import { insertPastedImage } from './core/pasteImage';
 import {
   hexToRgb,
   PdfEditorEngine,
@@ -18,15 +20,19 @@ import {
   type RectTuple,
   type RgbColor,
 } from './core/pdfEngine';
+import type { RichTextDoc } from './core/richText';
 import { defaultEditedFilePath } from './core/saveGuard';
 import { extractTextLines, replaceTextLine, type TextLineInfo } from './core/textEdit';
 import {
-  loadBundledFontInBrowser,
+  isTauriRuntime,
+  loadBundledFontSetInBrowser,
   openPdfByPath,
   pickAndOpenPdf,
   pickImageFile,
+  runOfflineVisionOcr,
   savePdfAsDialog,
   subscribeFileOpenEvent,
+  type BundledFontSet,
 } from './platform/tauriBridge';
 import {
   IconArrow,
@@ -45,7 +51,7 @@ import {
   IconUndo,
 } from './components/Icons';
 import { LimitsModal } from './components/LimitsModal';
-import { PageCanvas, type EditorTool } from './components/PageCanvas';
+import { PageCanvas, type EditorTool, type QuickTextSeed } from './components/PageCanvas';
 import { ThumbnailSidebar, type ThumbnailEntry } from './components/ThumbnailSidebar';
 
 const COLOR_SWATCHES = ['#111111', '#c62828', '#1d4ed8', '#15803d', '#eab308', '#6b7280'];
@@ -66,10 +72,33 @@ function uint8ToPngDataUrl(bytes: Uint8Array): string {
   return `data:image/png;base64,${btoa(binary)}`;
 }
 
+async function blobToSupportedImageBytes(blob: Blob): Promise<Uint8Array> {
+  if (blob.type === 'image/png' || blob.type === 'image/jpeg') {
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+  // Convert webp / tiff / bmp clipboard images to PNG offline via canvas
+  const bitmap = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('이미지 변환 캔버스를 열지 못했습니다.');
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  if (!pngBlob) throw new Error('클립보드 이미지를 PNG로 변환하지 못했습니다.');
+  return new Uint8Array(await pngBlob.arrayBuffer());
+}
+
 export function App() {
-  const fontBytesRef = useRef<Uint8Array | null>(null);
+  const fontSetRef = useRef<BundledFontSet | null>(null);
   const engineRef = useRef<PdfEditorEngine | null>(null);
   const historyRef = useRef<DocumentHistory | null>(null);
+  const stageScrollRef = useRef<HTMLDivElement | null>(null);
+  const docSessionRef = useRef(0);
+  const ocrAttemptedRef = useRef<Set<string>>(new Set());
+  const quickSeedSeqRef = useRef(1);
+  const lastPasteAtRef = useRef(0);
 
   const [sourcePath, setSourcePath] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -81,11 +110,16 @@ export function App() {
   const [textLines, setTextLines] = useState<TextLineInfo[]>([]);
   const [isCurrentScanned, setIsCurrentScanned] = useState(false);
 
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [lastOcrLines, setLastOcrLines] = useState<OcrLine[] | null>(null);
+
   const [tool, setTool] = useState<EditorTool>('select');
   const [activeHex, setActiveHex] = useState('#111111');
   const [activeBorderWidth, setActiveBorderWidth] = useState(2);
   const [activeFontSize, setActiveFontSize] = useState(14);
   const [selectedAnnotIndex, setSelectedAnnotIndex] = useState<number | null>(null);
+  const [isInlineEditing, setIsInlineEditing] = useState(false);
+  const [quickTextSeed, setQuickTextSeed] = useState<QuickTextSeed | null>(null);
   const [zoom, setZoom] = useState(1.15);
   const [revision, setRevision] = useState(0);
 
@@ -100,15 +134,32 @@ export function App() {
   const showToast = useCallback((message: string, tone: ToastState['tone'] = 'info') => {
     setToast({ message, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), tone === 'info' ? 2800 : 4800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), tone === 'info' ? 3000 : 4800);
   }, []);
 
-  const ensureFontLoaded = useCallback(async (): Promise<Uint8Array> => {
-    if (fontBytesRef.current) return fontBytesRef.current;
-    const loaded = await loadBundledFontInBrowser();
-    fontBytesRef.current = loaded;
+  const ensureFontsLoaded = useCallback(async (): Promise<BundledFontSet> => {
+    if (fontSetRef.current) return fontSetRef.current;
+    const loaded = await loadBundledFontSetInBrowser();
+    fontSetRef.current = loaded;
     return loaded;
   }, []);
+
+  const getVisiblePageCenter = useCallback(
+    (eng: PdfEditorEngine, pageIdx: number): PointTuple => {
+      const meta = eng.getPageMeta(pageIdx);
+      const scroller = stageScrollRef.current;
+      if (!scroller) return [meta.width / 2, meta.height / 2];
+      const padLeft = 36;
+      const padTop = 28;
+      const centerX = (scroller.scrollLeft + scroller.clientWidth / 2 - padLeft) / zoom;
+      const centerY = (scroller.scrollTop + scroller.clientHeight / 2 - padTop) / zoom;
+      return [
+        Math.max(40, Math.min(meta.width - 40, Number.isFinite(centerX) ? centerX : meta.width / 2)),
+        Math.max(40, Math.min(meta.height - 40, Number.isFinite(centerY) ? centerY : meta.height / 2)),
+      ];
+    },
+    [zoom],
+  );
 
   const syncPageView = useCallback((eng: PdfEditorEngine, pageIdx: number) => {
     const count = eng.getPageCount();
@@ -144,14 +195,95 @@ export function App() {
     setCanRedo(Boolean(hist?.canRedo()));
   }, []);
 
+  const commitChange = useCallback(
+    (label: string, targetPage = currentPage, refreshThumbs = false, selectIndex: number | null = null) => {
+      const eng = engineRef.current;
+      const hist = historyRef.current;
+      if (!eng || !hist) return;
+      const snapshot = eng.exportBytes();
+      hist.push(snapshot, label);
+      if (refreshThumbs) {
+        rebuildThumbnails(eng);
+      } else {
+        const png = eng.renderPagePng(targetPage, 0.24);
+        const meta = eng.getPageMeta(targetPage);
+        setThumbnails((prev) =>
+          prev.map((t) =>
+            t.index === targetPage
+              ? { index: targetPage, dataUrl: uint8ToPngDataUrl(png), rotation: meta.rotation }
+              : t,
+          ),
+        );
+      }
+      syncPageView(eng, targetPage);
+      if (selectIndex !== null) {
+        setSelectedAnnotIndex(selectIndex);
+      }
+      syncHistoryFlags();
+    },
+    [currentPage, rebuildThumbnails, syncHistoryFlags, syncPageView],
+  );
+
+  const runPageOcr = useCallback(
+    async (pageIdx: number, isAutomatic: boolean) => {
+      const eng = engineRef.current;
+      if (!eng || ocrBusy) return;
+      if (!isTauriRuntime()) {
+        if (!isAutomatic) {
+          showToast('오프라인 Vision OCR은 macOS 데스크톱 앱에서 실행됩니다.', 'warn');
+        }
+        return;
+      }
+
+      const sessionKey = `${docSessionRef.current}:${pageIdx}`;
+      ocrAttemptedRef.current.add(sessionKey);
+      setOcrBusy(true);
+      try {
+        const png = eng.renderPagePng(pageIdx, 2.0);
+        const ocrLines = await runOfflineVisionOcr(png);
+        if (ocrLines.length === 0) {
+          if (!isAutomatic) {
+            showToast('인식된 글자가 없습니다. 이미지 해상도를 확인해 주세요.', 'warn');
+          }
+          return;
+        }
+        const inserted = applyOcrInvisibleTextLayer(eng, pageIdx, ocrLines);
+        if (inserted > 0) {
+          setLastOcrLines(ocrLines);
+          commitChange(`자동 OCR (${inserted}줄)`, pageIdx, false);
+          showToast(`오프라인 OCR 완료: ${inserted}줄 인식 (검색·선택·글자 고치기 가능)`);
+        }
+      } catch (err) {
+        if (!isAutomatic) {
+          showToast(err instanceof Error ? err.message : '오프라인 OCR에 실패했습니다.', 'error');
+        }
+      } finally {
+        setOcrBusy(false);
+      }
+    },
+    [commitChange, ocrBusy, showToast],
+  );
+
+  // Automatic offline Vision OCR when viewing a scanned (image-only) page
+  useEffect(() => {
+    if (!engineRef.current || !isCurrentScanned || ocrBusy) return;
+    if (!isTauriRuntime()) return;
+    const sessionKey = `${docSessionRef.current}:${currentPage}`;
+    if (ocrAttemptedRef.current.has(sessionKey)) return;
+    void runPageOcr(currentPage, true);
+  }, [currentPage, isCurrentScanned, ocrBusy, runPageOcr]);
+
   const loadDocumentBytes = useCallback(
     async (bytes: Uint8Array, path: string, name: string) => {
       try {
-        const fontBytes = await ensureFontLoaded();
-        const nextEng = PdfEditorEngine.open(bytes, fontBytes);
+        const fonts = await ensureFontsLoaded();
+        const nextEng = PdfEditorEngine.open(bytes, fonts.regular, fonts.extra);
         engineRef.current?.destroy();
         engineRef.current = nextEng;
         historyRef.current = new DocumentHistory(bytes, '원본 열기');
+        docSessionRef.current += 1;
+        ocrAttemptedRef.current.clear();
+        setLastOcrLines(null);
         setSourcePath(path);
         setFileName(name);
         setSelectedPages(new Set());
@@ -164,34 +296,7 @@ export function App() {
         showToast(msg, 'error');
       }
     },
-    [ensureFontLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView],
-  );
-
-  const commitChange = useCallback(
-    (label: string, targetPage = currentPage, refreshThumbs = false) => {
-      const eng = engineRef.current;
-      const hist = historyRef.current;
-      if (!eng || !hist) return;
-      const snapshot = eng.exportBytes();
-      hist.push(snapshot, label);
-      if (refreshThumbs) {
-        rebuildThumbnails(eng);
-      } else {
-        // Refresh only the modified page thumbnail cleanly
-        const png = eng.renderPagePng(targetPage, 0.24);
-        const meta = eng.getPageMeta(targetPage);
-        setThumbnails((prev) =>
-          prev.map((t) =>
-            t.index === targetPage
-              ? { index: targetPage, dataUrl: uint8ToPngDataUrl(png), rotation: meta.rotation }
-              : t,
-          ),
-        );
-      }
-      syncPageView(eng, targetPage);
-      syncHistoryFlags();
-    },
-    [currentPage, rebuildThumbnails, syncHistoryFlags, syncPageView],
+    [ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView],
   );
 
   const handleOpen = useCallback(async () => {
@@ -223,8 +328,8 @@ export function App() {
     const prevBytes = hist.undo();
     if (!prevBytes) return;
     try {
-      const fontBytes = await ensureFontLoaded();
-      const restored = PdfEditorEngine.open(prevBytes, fontBytes);
+      const fonts = await ensureFontsLoaded();
+      const restored = PdfEditorEngine.open(prevBytes, fonts.regular, fonts.extra);
       engineRef.current?.destroy();
       engineRef.current = restored;
       const nextPage = Math.min(currentPage, restored.getPageCount() - 1);
@@ -234,7 +339,7 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '실행 취소에 실패했습니다.', 'error');
     }
-  }, [currentPage, ensureFontLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
+  }, [currentPage, ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
 
   const handleRedo = useCallback(async () => {
     const hist = historyRef.current;
@@ -242,8 +347,8 @@ export function App() {
     const nextBytes = hist.redo();
     if (!nextBytes) return;
     try {
-      const fontBytes = await ensureFontLoaded();
-      const restored = PdfEditorEngine.open(nextBytes, fontBytes);
+      const fonts = await ensureFontsLoaded();
+      const restored = PdfEditorEngine.open(nextBytes, fonts.regular, fonts.extra);
       engineRef.current?.destroy();
       engineRef.current = restored;
       const nextPage = Math.min(currentPage, restored.getPageCount() - 1);
@@ -253,7 +358,7 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : '다시 실행에 실패했습니다.', 'error');
     }
-  }, [currentPage, ensureFontLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
+  }, [currentPage, ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
 
   const handleDeleteSelectedAnnot = useCallback(() => {
     const eng = engineRef.current;
@@ -265,6 +370,23 @@ export function App() {
       showToast(err instanceof Error ? err.message : '주석 삭제에 실패했습니다.', 'error');
     }
   }, [commitChange, currentPage, selectedAnnotIndex, showToast]);
+
+  const handlePasteImageBytes = useCallback(
+    (imageBytes: Uint8Array) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      try {
+        const center = getVisiblePageCenter(eng, currentPage);
+        const created = insertPastedImage(eng, currentPage, imageBytes, center);
+        commitChange('클립보드 그림 붙여넣기', currentPage, false, created.index);
+        setTool('select');
+        showToast('클립보드 그림을 붙여넣었습니다. 끌어서 옮길 수 있어요.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '그림 붙여넣기에 실패했습니다.', 'error');
+      }
+    },
+    [commitChange, currentPage, getVisiblePageCenter, showToast],
+  );
 
   // Listen for macOS Finder "Open with" / double-click file events
   useEffect(() => {
@@ -282,12 +404,55 @@ export function App() {
     return () => cleanup?.();
   }, [loadDocumentBytes, showToast]);
 
-  // Global keyboard shortcuts (instant, no animations per emil-design-eng)
+  // Global clipboard paste handler (Cmd+V image -> Stamp; inside text box -> normal text paste)
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        isInlineEditing ||
+        Boolean(
+          target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.isContentEditable),
+        );
+      if (isEditingText || !engineRef.current) return;
+
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          lastPasteAtRef.current = Date.now();
+          try {
+            const bytes = await blobToSupportedImageBytes(blob);
+            handlePasteImageBytes(bytes);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : '이미지 변환 실패', 'error');
+          }
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handlePasteImageBytes, isInlineEditing, showToast]);
+
+  // Global keyboard shortcuts + type-anywhere quick text box
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isTyping =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        isInlineEditing ||
+        Boolean(
+          target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.tagName === 'SELECT' ||
+              target.isContentEditable),
+        );
 
       const meta = e.metaKey || e.ctrlKey;
       if (meta && e.key.toLowerCase() === 'o') {
@@ -301,30 +466,90 @@ export function App() {
         return;
       }
       if (meta && e.key.toLowerCase() === 's' && !e.shiftKey) {
-        // Default ⌘S also routes to Save As (never overwrites original)
         e.preventDefault();
         handleSaveAs();
         return;
       }
-      if (isTyping) return;
+      if (isTyping || modalMode !== null) return;
 
       if (meta && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleRedo();
-      } else if (meta && e.key.toLowerCase() === 'z') {
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         handleUndo();
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotIndex !== null) {
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 'v') {
+        // Fallback if WebKit does not dispatch native paste event on non-editable body
+        window.setTimeout(async () => {
+          if (Date.now() - lastPasteAtRef.current < 150) return;
+          if (!navigator.clipboard?.read) return;
+          try {
+            const clipItems = await navigator.clipboard.read();
+            for (const clipItem of clipItems) {
+              const imgType = clipItem.types.find((t) => t.startsWith('image/'));
+              if (!imgType) continue;
+              const blob = await clipItem.getType(imgType);
+              const bytes = await blobToSupportedImageBytes(blob);
+              handlePasteImageBytes(bytes);
+              return;
+            }
+          } catch {
+            // Clipboard permission or non-image clipboard — ignore quietly
+          }
+        }, 30);
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotIndex !== null) {
         e.preventDefault();
         handleDeleteSelectedAnnot();
-      } else if (e.key === 'Escape') {
+        return;
+      }
+      if (e.key === 'Escape') {
         setSelectedAnnotIndex(null);
         setModalMode(null);
+        return;
+      }
+
+      // Type-anywhere quick text box: when nothing is selected and user presses a character or Korean IME key
+      const eng = engineRef.current;
+      if (
+        eng &&
+        selectedAnnotIndex === null &&
+        !meta &&
+        !e.altKey &&
+        tool !== 'edit-text' &&
+        ((e.key.length === 1 && e.key !== ' ') || e.key === 'Process')
+      ) {
+        if (e.key !== 'Process') {
+          e.preventDefault();
+        }
+        const center = getVisiblePageCenter(eng, currentPage);
+        setQuickTextSeed({
+          id: quickSeedSeqRef.current++,
+          initialChar: e.key === 'Process' ? '' : e.key,
+          center,
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteSelectedAnnot, handleOpen, handleRedo, handleSaveAs, handleUndo, selectedAnnotIndex]);
+  }, [
+    currentPage,
+    getVisiblePageCenter,
+    handleDeleteSelectedAnnot,
+    handleOpen,
+    handleRedo,
+    handleSaveAs,
+    handleUndo,
+    isInlineEditing,
+    modalMode,
+    selectedAnnotIndex,
+    tool,
+  ]);
 
   const handleSelectTool = async (next: EditorTool) => {
     if (next === 'image') {
@@ -333,15 +558,11 @@ export function App() {
       try {
         const picked = await pickImageFile();
         if (!picked) return;
-        const meta = eng.getPageMeta(currentPage);
-        const w = Math.min(200, meta.width * 0.4);
-        const h = Math.min(150, meta.height * 0.3);
-        const x0 = (meta.width - w) / 2;
-        const y0 = (meta.height - h) / 2;
-        eng.addImageStamp(currentPage, { rect: [x0, y0, x0 + w, y0 + h], imageBytes: picked.bytes });
-        commitChange('그림 추가', currentPage, false);
+        const center = getVisiblePageCenter(eng, currentPage);
+        const created = insertPastedImage(eng, currentPage, picked.bytes, center);
+        commitChange('그림 추가', currentPage, false, created.index);
         setTool('select');
-        showToast('그림을 페이지 가운데에 넣었습니다. 끌어서 옮길 수 있어요.');
+        showToast('그림을 페이지에 넣었습니다. 끌어서 옮길 수 있어요.');
       } catch (err) {
         showToast(err instanceof Error ? err.message : '그림을 넣지 못했습니다.', 'error');
       }
@@ -370,7 +591,7 @@ export function App() {
       engineRef.current.updateAnnotationStyle(currentPage, selectedAnnotIndex, {
         color: hexToRgb(hex),
       });
-      commitChange('주석 색 변경', currentPage, false);
+      commitChange('주석 색 변경', currentPage, false, selectedAnnotIndex);
     }
   };
 
@@ -380,7 +601,7 @@ export function App() {
       engineRef.current.updateAnnotationStyle(currentPage, selectedAnnotIndex, {
         borderWidth: width,
       });
-      commitChange('주석 굵기 변경', currentPage, false);
+      commitChange('주석 굵기 변경', currentPage, false, selectedAnnotIndex);
     }
   };
 
@@ -390,14 +611,14 @@ export function App() {
       engineRef.current.updateAnnotationStyle(currentPage, selectedAnnotIndex, {
         fontSize: size,
       });
-      commitChange('글자 크기 변경', currentPage, false);
+      commitChange('글자 크기 변경', currentPage, false, selectedAnnotIndex);
     }
   };
 
   const showPropertyBar =
     engineRef.current !== null &&
+    !isInlineEditing &&
     (selectedAnnot !== null ||
-      tool === 'text' ||
       tool === 'square' ||
       tool === 'line' ||
       tool === 'arrow' ||
@@ -432,7 +653,7 @@ export function App() {
             className={`tool-btn${tool === 'select' ? ' active' : ''}`}
             disabled={!eng}
             onClick={() => handleSelectTool('select')}
-            title="선택·이동·삭제"
+            title="선택·이동·삭제 (더블클릭으로 글자 편집)"
           >
             <IconSelect />
             <span>선택</span>
@@ -442,7 +663,7 @@ export function App() {
             className={`tool-btn${tool === 'text' ? ' active' : ''}`}
             disabled={!eng}
             onClick={() => handleSelectTool('text')}
-            title="글자 추가"
+            title="클릭한 자리에 바로 글자 입력 (팝업 없음)"
           >
             <IconText />
             <span>글자</span>
@@ -482,7 +703,7 @@ export function App() {
             className="tool-btn"
             disabled={!eng}
             onClick={() => handleSelectTool('image')}
-            title="PNG/JPG 그림 넣기"
+            title="PNG/JPG 그림 넣기 (또는 ⌘V 붙여넣기)"
           >
             <IconImage />
             <span>그림</span>
@@ -624,12 +845,12 @@ export function App() {
             </div>
           )}
 
-          {(tool === 'text' || selectedAnnot?.kind === 'FreeText') && (
+          {selectedAnnot?.kind === 'FreeText' && (
             <div className="prop-group">
               <span>크기</span>
               <select
                 className="prop-select"
-                value={selectedAnnot?.fontSize ? Math.round(selectedAnnot.fontSize) : activeFontSize}
+                value={selectedAnnot.fontSize ? Math.round(selectedAnnot.fontSize) : activeFontSize}
                 onChange={(e) => handleFontSizeChange(Number(e.target.value))}
               >
                 {FONT_SIZES.map((s) => (
@@ -664,8 +885,8 @@ export function App() {
           <div className="empty-card">
             <h1 className="empty-title">PDF 편집</h1>
             <p className="empty-desc">
-              PDF를 열어 주석을 달고, 페이지를 정리하고, 원래 글자를 고칠 수 있습니다.
-              모든 작업은 맥 안에서 오프라인으로 처리되며 원본 파일은 덮어쓰지 않습니다.
+              PDF를 열어 클릭한 자리에 바로 글자를 쓰고, 스크린샷을 ⌘V로 붙이고,
+              스캔 페이지 자동 OCR과 페이지 정리를 모두 맥 안에서 오프라인으로 처리합니다.
             </p>
             <div className="empty-actions">
               <button type="button" className="tool-btn primary" onClick={handleOpen}>
@@ -681,7 +902,7 @@ export function App() {
               </button>
             </div>
             <div className="empty-meta">
-              인터넷 연결 없음 · 기본 저장 이름 {'<원본>-편집.pdf'} · Noto Sans KR 내장
+              인터넷 0 · 원본 덮어쓰기 금지 · 기본 저장 {'<원본>-편집.pdf'} · 오프라인 Vision OCR
             </div>
           </div>
         </main>
@@ -691,7 +912,10 @@ export function App() {
             thumbnails={thumbnails}
             currentPage={currentPage}
             selectedPages={selectedPages}
-            onSelectPage={(idx) => syncPageView(eng, idx)}
+            onSelectPage={(idx) => {
+              setLastOcrLines(null);
+              syncPageView(eng, idx);
+            }}
             onToggleChecked={(idx) => {
               setSelectedPages((prev) => {
                 const next = new Set(prev);
@@ -758,20 +982,64 @@ export function App() {
           />
 
           <main className="stage-wrap">
-            {tool === 'edit-text' && isCurrentScanned && (
-              <div className="scan-banner" role="status">
-                <span>{SCANNED_PAGE_GUIDE}</span>
-                <button
-                  type="button"
-                  className="tool-btn primary"
-                  onClick={() => setTool('text')}
-                >
-                  글자 도구로 전환
-                </button>
+            {ocrBusy && (
+              <div className="ocr-status-bar" role="status">
+                <span>스캔 페이지 감지 · macOS 오프라인 글자 인식(OCR) 실행 중…</span>
               </div>
             )}
 
-            <div className="stage-scroll">
+            {!ocrBusy && lastOcrLines && lastOcrLines.length > 0 && (
+              <div className="ocr-status-bar" role="status">
+                <span>
+                  오프라인 OCR 완료 ({lastOcrLines.length}줄 · 보이지 않는 검색/선택 텍스트 층 추가됨)
+                </span>
+                <div className="ocr-status-actions">
+                  <button
+                    type="button"
+                    className="tool-btn outline"
+                    onClick={() => {
+                      const added = applyOcrAsEditableBoxes(eng, currentPage, lastOcrLines);
+                      setLastOcrLines(null);
+                      commitChange(`OCR 편집 상자 변환 (${added}개)`, currentPage, false);
+                      showToast(`인식된 ${added}줄을 편집 가능한 글자 상자로 만들었습니다.`);
+                    }}
+                  >
+                    편집 상자로 변환
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn"
+                    onClick={() => setLastOcrLines(null)}
+                  >
+                    닫기
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!ocrBusy && isCurrentScanned && (
+              <div className="scan-banner" role="status">
+                <span>{SCANNED_PAGE_GUIDE}</span>
+                <div className="ocr-status-actions">
+                  <button
+                    type="button"
+                    className="tool-btn outline"
+                    onClick={() => void runPageOcr(currentPage, false)}
+                  >
+                    오프라인 OCR 실행
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-btn primary"
+                    onClick={() => setTool('text')}
+                  >
+                    글자 도구로 전환
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div ref={stageScrollRef} className="stage-scroll">
               <PageCanvas
                 engine={eng}
                 pageIndex={currentPage}
@@ -784,19 +1052,35 @@ export function App() {
                 annotations={annotations}
                 selectedAnnotIndex={selectedAnnotIndex}
                 textLines={textLines}
+                quickTextSeed={quickTextSeed}
+                onQuickTextConsumed={() => setQuickTextSeed(null)}
+                onInlineEditingChange={setIsInlineEditing}
                 onSelectAnnot={setSelectedAnnotIndex}
-                onAddFreeText={(rect: RectTuple, text: string) => {
-                  eng.addFreeText(currentPage, {
-                    rect,
-                    text,
-                    fontSize: activeFontSize,
-                    color: activeColor,
-                  });
-                  commitChange('글자 추가', currentPage, false);
+                onAddRichFreeText={(rect: RectTuple, rich: RichTextDoc) => {
+                  try {
+                    const created = eng.addRichFreeText(currentPage, { rect, rich });
+                    if (created) {
+                      commitChange('글자 추가', currentPage, false);
+                    }
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '글자 추가 실패', 'error');
+                  }
                 }}
-                onUpdateFreeText={(annotIndex, text) => {
-                  eng.updateAnnotationStyle(currentPage, annotIndex, { text });
-                  commitChange('글자 주석 수정', currentPage, false);
+                onUpdateRichFreeText={(annotIndex, rect, rich) => {
+                  try {
+                    eng.updateRichFreeText(currentPage, annotIndex, { rect, rich });
+                    commitChange('글자 수정', currentPage, false);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '글자 수정 실패', 'error');
+                  }
+                }}
+                onDeleteAnnot={(annotIndex) => {
+                  try {
+                    eng.deleteAnnotation(currentPage, annotIndex);
+                    commitChange('빈 글자 상자 삭제', currentPage, false);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '삭제 실패', 'error');
+                  }
                 }}
                 onAddSquare={(rect) => {
                   eng.addSquare(currentPage, {
@@ -836,7 +1120,7 @@ export function App() {
                 }}
                 onMoveAnnot={(annotIndex, dx, dy) => {
                   eng.moveAnnotation(currentPage, annotIndex, dx, dy);
-                  commitChange('주석 이동', currentPage, false);
+                  commitChange('주석 이동', currentPage, false, annotIndex);
                 }}
                 onReplaceTextLine={(line, newText) => {
                   try {
@@ -859,9 +1143,7 @@ export function App() {
         </div>
       )}
 
-      {modalMode && (
-        <LimitsModal mode={modalMode} onClose={() => setModalMode(null)} />
-      )}
+      {modalMode && <LimitsModal mode={modalMode} onClose={() => setModalMode(null)} />}
 
       {toast && (
         <div className={`toast ${toast.tone}`} role="status" aria-live="polite">

@@ -41,11 +41,14 @@ describe('Phase 4: Offline guarantee (0 internet), Tauri config, README license,
     expect(rustMain).toContain('원본 PDF 파일에는 덮어쓸 수 없습니다');
   });
 
-  it('documents AGPL-3.0 (mupdf) and personal-use-only notice in README.md', () => {
+  it('documents AGPL-3.0 (mupdf), personal-use-only notice, and OCR comparison table in README.md', () => {
     const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
     expect(readme).toContain('AGPL-3.0');
     expect(readme).toContain('개인용, 외부 배포 없음');
     expect(readme).toContain('com.exist1.pdfeditor');
+    expect(readme).toContain('VNRecognizeTextRequest');
+    expect(readme).toContain('tesseract.js');
+    expect(readme).toContain('PaddleOCR');
   });
 
   it('contains zero external http:// or https:// fetch/network URLs in src/ and built dist/', () => {

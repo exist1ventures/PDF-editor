@@ -7,7 +7,9 @@ import {
   type RectTuple,
   type RgbColor,
 } from '../core/pdfEngine';
+import { createRichTextDoc, type RichTextDoc, type RichTextStyle } from '../core/richText';
 import { findTextLineAtPoint, type TextLineInfo } from '../core/textEdit';
+import { InlineTextBox } from './InlineTextBox';
 
 export type EditorTool =
   | 'select'
@@ -19,6 +21,12 @@ export type EditorTool =
   | 'ink'
   | 'highlight'
   | 'edit-text';
+
+export interface QuickTextSeed {
+  id: number;
+  initialChar: string;
+  center: PointTuple;
+}
 
 interface PageCanvasProps {
   engine: PdfEditorEngine;
@@ -32,9 +40,13 @@ interface PageCanvasProps {
   annotations: AnnotationRecord[];
   selectedAnnotIndex: number | null;
   textLines: TextLineInfo[];
+  quickTextSeed: QuickTextSeed | null;
+  onQuickTextConsumed: () => void;
+  onInlineEditingChange: (isEditing: boolean) => void;
   onSelectAnnot: (index: number | null) => void;
-  onAddFreeText: (rect: RectTuple, text: string) => void;
-  onUpdateFreeText: (annotIndex: number, text: string) => void;
+  onAddRichFreeText: (rect: RectTuple, rich: RichTextDoc) => void;
+  onUpdateRichFreeText: (annotIndex: number, rect: RectTuple, rich: RichTextDoc) => void;
+  onDeleteAnnot: (annotIndex: number) => void;
   onAddSquare: (rect: RectTuple) => void;
   onAddLine: (start: PointTuple, end: PointTuple, arrow: boolean) => void;
   onAddInk: (strokes: PointTuple[][]) => void;
@@ -50,10 +62,9 @@ type DragDraft =
   | { kind: 'ink'; points: PointTuple[] }
   | { kind: 'move-annot'; annotIndex: number; start: PointTuple; dx: number; dy: number };
 
-type PopoverState =
-  | { kind: 'new-freetext'; rect: RectTuple; value: string }
-  | { kind: 'edit-freetext'; annotIndex: number; rect: RectTuple; value: string }
-  | { kind: 'edit-original'; line: TextLineInfo; value: string };
+type InlineBoxSession =
+  | { mode: 'new'; key: number; rect: RectTuple; initialDoc: RichTextDoc }
+  | { mode: 'edit'; key: number; annotIndex: number; rect: RectTuple; initialDoc: RichTextDoc };
 
 export function PageCanvas({
   engine,
@@ -63,12 +74,17 @@ export function PageCanvas({
   tool,
   activeColor,
   activeBorderWidth,
+  activeFontSize,
   annotations,
   selectedAnnotIndex,
   textLines,
+  quickTextSeed,
+  onQuickTextConsumed,
+  onInlineEditingChange,
   onSelectAnnot,
-  onAddFreeText,
-  onUpdateFreeText,
+  onAddRichFreeText,
+  onUpdateRichFreeText,
+  onDeleteAnnot,
   onAddSquare,
   onAddLine,
   onAddInk,
@@ -78,13 +94,32 @@ export function PageCanvas({
 }: PageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const sessionSeqRef = useRef(1);
+
   const [pageSize, setPageSize] = useState<{ width: number; height: number }>({
     width: 595,
     height: 842,
   });
   const [draft, setDraft] = useState<DragDraft | null>(null);
-  const [popover, setPopover] = useState<PopoverState | null>(null);
+  const [inlineBox, setInlineBox] = useState<InlineBoxSession | null>(null);
+  const [origEditPopover, setOrigEditPopover] = useState<{ line: TextLineInfo; value: string } | null>(
+    null,
+  );
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
+
+  const defaultTextStyle: RichTextStyle = {
+    fontFamily: 'sans',
+    fontSize: activeFontSize,
+    bold: false,
+    italic: false,
+    underline: false,
+    strike: false,
+    color: activeColor,
+  };
+
+  useEffect(() => {
+    onInlineEditingChange(inlineBox !== null || origEditPopover !== null);
+  }, [inlineBox, onInlineEditingChange, origEditPopover]);
 
   // Render MuPDF pixmap onto HiDPI canvas
   useEffect(() => {
@@ -107,11 +142,34 @@ export function PageCanvas({
     ctx.putImageData(imageData, 0, 0);
   }, [engine, pageIndex, revision, zoom]);
 
-  // Clear inline popover when switching tool or page
+  // Reset transient editing when switching pages
   useEffect(() => {
-    setPopover(null);
+    setInlineBox(null);
+    setOrigEditPopover(null);
     setDraft(null);
-  }, [pageIndex, tool]);
+  }, [pageIndex]);
+
+  // Handle "type anywhere when nothing is selected" quick box request
+  useEffect(() => {
+    if (!quickTextSeed) return;
+    const boxW = Math.min(260, pageSize.width - 32);
+    const boxH = 38;
+    const x0 = Math.max(16, Math.min(pageSize.width - 16 - boxW, quickTextSeed.center[0] - boxW / 2));
+    const y0 = Math.max(16, Math.min(pageSize.height - 16 - boxH, quickTextSeed.center[1] - boxH / 2));
+    const rect: RectTuple = [x0, y0, x0 + boxW, y0 + boxH];
+    setOrigEditPopover(null);
+    setInlineBox({
+      mode: 'new',
+      key: sessionSeqRef.current++,
+      rect,
+      initialDoc: createRichTextDoc(quickTextSeed.initialChar, {
+        fontFamily: 'sans',
+        fontSize: activeFontSize,
+        color: activeColor,
+      }),
+    });
+    onQuickTextConsumed();
+  }, [activeColor, activeFontSize, onQuickTextConsumed, pageSize.height, pageSize.width, quickTextSeed]);
 
   const displayWidth = Math.round(pageSize.width * zoom);
   const displayHeight = Math.round(pageSize.height * zoom);
@@ -138,25 +196,36 @@ export function PageCanvas({
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
-    if (popover) return;
+    if (origEditPopover) return;
+    // If an inline text box is currently open, letting click bubble blurs & commits/deletes it cleanly
+    if (inlineBox) return;
+
     const pt = clientToPdfPoint(e.clientX, e.clientY);
 
     if (tool === 'edit-text') {
       const hit = findTextLineAtPoint(textLines, pt[0], pt[1], 4);
       if (hit) {
-        setPopover({ kind: 'edit-original', line: hit, value: hit.text });
+        setOrigEditPopover({ line: hit, value: hit.text });
       }
       return;
     }
 
     if (tool === 'text') {
+      e.preventDefault();
+      const boxW = Math.min(240, Math.max(120, pageSize.width - pt[0] - 16));
       const rect: RectTuple = [
         pt[0],
         pt[1],
-        Math.min(pageSize.width - 12, pt[0] + 220),
-        Math.min(pageSize.height - 12, pt[1] + 40),
+        Math.min(pageSize.width - 12, pt[0] + boxW),
+        Math.min(pageSize.height - 12, pt[1] + 34),
       ];
-      setPopover({ kind: 'new-freetext', rect, value: '' });
+      onSelectAnnot(null);
+      setInlineBox({
+        mode: 'new',
+        key: sessionSeqRef.current++,
+        rect,
+        initialDoc: createRichTextDoc('', defaultTextStyle),
+      });
       return;
     }
 
@@ -255,34 +324,36 @@ export function PageCanvas({
   };
 
   const handleDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (tool !== 'select') return;
+    if (tool !== 'select' && tool !== 'text') return;
     const pt = clientToPdfPoint(e.clientX, e.clientY);
     const hitIdx = hitTestAnnot(pt);
     if (hitIdx === null) return;
     const target = annotations[hitIdx];
     if (target.kind === 'FreeText') {
-      setPopover({
-        kind: 'edit-freetext',
+      const restoredDoc: RichTextDoc =
+        target.richText ??
+        createRichTextDoc(target.contents ?? '', {
+          fontFamily: 'sans',
+          fontSize: target.fontSize ?? activeFontSize,
+          color: target.color,
+        });
+      onSelectAnnot(null);
+      setInlineBox({
+        mode: 'edit',
+        key: sessionSeqRef.current++,
         annotIndex: hitIdx,
         rect: target.bounds,
-        value: target.contents ?? '',
+        initialDoc: restoredDoc,
       });
     }
   };
 
-  const commitPopover = () => {
-    if (!popover) return;
-    const trimmed = popover.value.trim();
-    if (popover.kind === 'new-freetext') {
-      if (trimmed) onAddFreeText(popover.rect, trimmed);
-    } else if (popover.kind === 'edit-freetext') {
-      if (trimmed) onUpdateFreeText(popover.annotIndex, trimmed);
-    } else if (popover.kind === 'edit-original') {
-      if (popover.value !== popover.line.text) {
-        onReplaceTextLine(popover.line, popover.value);
-      }
+  const commitOrigEdit = () => {
+    if (!origEditPopover) return;
+    if (origEditPopover.value !== origEditPopover.line.text) {
+      onReplaceTextLine(origEditPopover.line, origEditPopover.value);
     }
-    setPopover(null);
+    setOrigEditPopover(null);
   };
 
   const strokeHex = rgbToHex(activeColor);
@@ -293,13 +364,12 @@ export function PageCanvas({
         ? 'text'
         : 'crosshair';
 
-  const popoverPos = (() => {
-    if (!popover) return null;
-    const rect = popover.kind === 'edit-original' ? popover.line.bbox : popover.rect;
-    const left = Math.max(8, Math.min(displayWidth - 280, rect[0] * zoom));
-    const top = Math.max(8, Math.min(displayHeight - 120, rect[3] * zoom + 6));
-    return { left, top };
-  })();
+  const origPopoverPos = origEditPopover
+    ? {
+        left: Math.max(8, Math.min(displayWidth - 280, origEditPopover.line.bbox[0] * zoom)),
+        top: Math.max(8, Math.min(displayHeight - 120, origEditPopover.line.bbox[3] * zoom + 6)),
+      }
+    : null;
 
   return (
     <div
@@ -322,12 +392,10 @@ export function PageCanvas({
         onPointerUp={handlePointerUp}
         onDoubleClick={handleDoubleClick}
       >
-        {/* Text line targets when in edit-text mode */}
         {tool === 'edit-text' &&
           textLines.map((line) => {
             const isHovered = hoveredLineId === line.id;
-            const isEditing =
-              popover?.kind === 'edit-original' && popover.line.id === line.id;
+            const isEditing = origEditPopover?.line.id === line.id;
             const [x0, y0, x1, y1] = line.bbox;
             return (
               <rect
@@ -350,7 +418,6 @@ export function PageCanvas({
             );
           })}
 
-        {/* Selected annotation frame */}
         {selectedAnnotIndex !== null && annotations[selectedAnnotIndex] && (() => {
           const sel = annotations[selectedAnnotIndex];
           const dx =
@@ -376,7 +443,6 @@ export function PageCanvas({
           );
         })()}
 
-        {/* Live drawing drafts */}
         {draft?.kind === 'square' && (
           <rect
             x={Math.min(draft.start[0], draft.current[0])}
@@ -423,32 +489,54 @@ export function PageCanvas({
         )}
       </svg>
 
-      {popover && popoverPos && (
+      {inlineBox && (
+        <InlineTextBox
+          key={inlineBox.key}
+          rect={inlineBox.rect}
+          zoom={zoom}
+          pageWidth={pageSize.width}
+          pageHeight={pageSize.height}
+          initialDoc={inlineBox.initialDoc}
+          defaultStyle={defaultTextStyle}
+          onCommit={(finalRect, doc) => {
+            const session = inlineBox;
+            setInlineBox(null);
+            if (session.mode === 'new') {
+              onAddRichFreeText(finalRect, doc);
+            } else {
+              onUpdateRichFreeText(session.annotIndex, finalRect, doc);
+            }
+          }}
+          onCancelOrDelete={() => {
+            const session = inlineBox;
+            setInlineBox(null);
+            if (session.mode === 'edit') {
+              onDeleteAnnot(session.annotIndex);
+            }
+          }}
+        />
+      )}
+
+      {origEditPopover && origPopoverPos && (
         <div
           className="inline-editor-popover"
-          style={{ left: popoverPos.left, top: popoverPos.top }}
+          style={{ left: origPopoverPos.left, top: origPopoverPos.top }}
         >
-          <div className="inline-editor-label">
-            {popover.kind === 'edit-original'
-              ? '원래 글자 고치기 (한 줄 · Enter 적용)'
-              : popover.kind === 'edit-freetext'
-                ? '글자 주석 수정 (Enter 적용)'
-                : '새 글자 추가 (Enter 적용)'}
-          </div>
+          <div className="inline-editor-label">원래 글자 고치기 (한 줄 · Enter 적용)</div>
           <input
             className="inline-editor-input"
             type="text"
             autoFocus
-            value={popover.value}
+            value={origEditPopover.value}
             placeholder="내용을 입력하세요"
-            onChange={(e) => setPopover({ ...popover, value: e.target.value })}
+            onChange={(e) => setOrigEditPopover({ ...origEditPopover, value: e.target.value })}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                commitPopover();
+                commitOrigEdit();
               } else if (e.key === 'Escape') {
                 e.preventDefault();
-                setPopover(null);
+                setOrigEditPopover(null);
               }
             }}
           />
@@ -456,15 +544,11 @@ export function PageCanvas({
             <button
               type="button"
               className="tool-btn outline"
-              onClick={() => setPopover(null)}
+              onClick={() => setOrigEditPopover(null)}
             >
               취소
             </button>
-            <button
-              type="button"
-              className="tool-btn primary"
-              onClick={commitPopover}
-            >
+            <button type="button" className="tool-btn primary" onClick={commitOrigEdit}>
               적용
             </button>
           </div>

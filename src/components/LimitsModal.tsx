@@ -39,7 +39,7 @@ export function LimitsModal({ mode, onClose }: LimitsModalProps) {
 
         {mode === 'help' && (
           <p className="modal-sub" style={{ marginBottom: 16 }}>
-            단축키: 열기 ⌘O · 다른 이름으로 저장 ⌘⇧S · 실행 취소 ⌘Z · 다시 실행 ⌘⇧Z · 선택 주석 삭제 Delete
+            단축키: 열기 ⌘O · 저장 ⌘⇧S · 실행 취소 ⌘Z · 다시 실행 ⌘⇧Z · 그림 붙여넣기 ⌘V · 글자 서식 ⌘B/I/U, ⌘⇧X(취소선) · 삭제 Delete
           </p>
         )}
 
