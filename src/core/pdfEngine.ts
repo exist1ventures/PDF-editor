@@ -1,4 +1,14 @@
 import * as mupdf from 'mupdf';
+import {
+  deserializeRichTextMetadata,
+  isRichTextEmpty,
+  layoutRichTextLines,
+  richTextPlainText,
+  serializeRichTextMetadata,
+  type FontFamilyId,
+  type RichTextDoc,
+  type RichTextRun,
+} from './richText';
 
 export type RgbColor = [number, number, number];
 export type RectTuple = [number, number, number, number];
@@ -25,6 +35,7 @@ export interface AnnotationRecord {
   opacity: number;
   contents?: string;
   fontSize?: number;
+  richText?: RichTextDoc;
   lineStart?: PointTuple;
   lineEnd?: PointTuple;
   lineEndingEnd?: string;
@@ -44,6 +55,12 @@ export interface RenderedPage {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+}
+
+export interface ExtraFontBytes {
+  bold?: Uint8Array;
+  serif?: Uint8Array;
+  mono?: Uint8Array;
 }
 
 export function normalizeRect(rect: RectTuple): RectTuple {
@@ -77,7 +94,6 @@ function toRgbColor(color: mupdf.AnnotColor | undefined): RgbColor {
   if (!color || color.length === 0) return [0.07, 0.07, 0.07];
   if (color.length === 1) return [color[0], color[0], color[0]];
   if (color.length === 3) return [color[0], color[1], color[2]];
-  // CMYK fallback
   const [c, m, y, k] = color;
   return [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
 }
@@ -125,16 +141,36 @@ export function wrapTextToWidth(font: mupdf.Font, text: string, fontSize: number
 export class PdfEditorEngine {
   readonly doc: mupdf.PDFDocument;
   readonly font: mupdf.Font;
+  private readonly boldFont: mupdf.Font | null;
+  private readonly serifFont: mupdf.Font | null;
+  private readonly monoFont: mupdf.Font | null;
   private readonly fontBytes: Uint8Array;
   private destroyed = false;
 
-  private constructor(doc: mupdf.PDFDocument, fontBytes: Uint8Array) {
+  private constructor(
+    doc: mupdf.PDFDocument,
+    fontBytes: Uint8Array,
+    extraFonts?: ExtraFontBytes,
+  ) {
     this.doc = doc;
     this.fontBytes = fontBytes.slice();
     this.font = new mupdf.Font('NotoSansKR', this.fontBytes);
+    this.boldFont = extraFonts?.bold
+      ? new mupdf.Font('IBMPlexSansKR-Bold', extraFonts.bold.slice())
+      : null;
+    this.serifFont = extraFonts?.serif
+      ? new mupdf.Font('NanumMyeongjo-Regular', extraFonts.serif.slice())
+      : null;
+    this.monoFont = extraFonts?.mono
+      ? new mupdf.Font('NanumGothicCoding-Regular', extraFonts.mono.slice())
+      : null;
   }
 
-  static open(bytes: Uint8Array, fontBytes: Uint8Array): PdfEditorEngine {
+  static open(
+    bytes: Uint8Array,
+    fontBytes: Uint8Array,
+    extraFonts?: ExtraFontBytes,
+  ): PdfEditorEngine {
     if (!bytes || bytes.length === 0) {
       throw new Error('빈 PDF 파일은 열 수 없습니다.');
     }
@@ -148,11 +184,24 @@ export class PdfEditorEngine {
       rawDoc.destroy();
       throw new Error('올바른 PDF 문서가 아닙니다.');
     }
-    return new PdfEditorEngine(pdfDoc, fontBytes);
+    return new PdfEditorEngine(pdfDoc, fontBytes, extraFonts);
   }
 
   getFontBytes(): Uint8Array {
     return this.fontBytes;
+  }
+
+  private resolveRunFont(family: FontFamilyId, bold: boolean): { font: mupdf.Font; syntheticBold: boolean } {
+    if (family === 'serif' && this.serifFont) {
+      return { font: this.serifFont, syntheticBold: bold };
+    }
+    if (family === 'mono' && this.monoFont) {
+      return { font: this.monoFont, syntheticBold: bold };
+    }
+    if (bold && this.boldFont) {
+      return { font: this.boldFont, syntheticBold: false };
+    }
+    return { font: this.font, syntheticBold: bold };
   }
 
   getPageCount(): number {
@@ -212,29 +261,135 @@ export class PdfEditorEngine {
     fontSize: number,
     color: RgbColor,
   ): void {
-    const w = Math.max(16, rect[2] - rect[0]);
-    const h = Math.max(16, rect[3] - rect[1]);
+    const rich: RichTextDoc = {
+      align: 'left',
+      runs: [{ text, fontFamily: 'sans', fontSize, color }],
+    };
+    this.renderRichFreeTextAppearance(annot, rect, rich);
+  }
+
+  private renderRichFreeTextAppearance(
+    annot: mupdf.PDFAnnotation,
+    rect: RectTuple,
+    rich: RichTextDoc,
+  ): RectTuple {
     const padX = 4;
     const padY = 4;
-    const lines = wrapTextToWidth(this.font, text, fontSize, Math.max(12, w - padX * 2));
-    const lineHeight = fontSize * 1.32;
+    const boxW = Math.max(32, rect[2] - rect[0]);
+    const innerW = Math.max(16, boxW - padX * 2);
 
-    const dl = new mupdf.DisplayList([0, 0, w, h]);
-    const dev = new mupdf.DisplayListDevice(dl);
-    const txt = new mupdf.Text();
-    for (let i = 0; i < lines.length; i += 1) {
-      const baselineY = padY + fontSize * 0.92 + i * lineHeight;
-      if (baselineY > h + fontSize * 0.5) break;
-      if (lines[i].length > 0) {
-        txt.showString(this.font, [fontSize, 0, 0, -fontSize, padX, baselineY], lines[i]);
-      }
+    const measureRun = (run: RichTextRun, text: string) => {
+      const { font } = this.resolveRunFont(run.fontFamily, Boolean(run.bold));
+      return measureTextWidth(font, text, run.fontSize);
+    };
+
+    const lines = layoutRichTextLines(rich, measureRun, innerW);
+    const neededHeight =
+      padY * 2 + lines.reduce((acc, l) => acc + l.lineHeight, 0) + 4;
+    const finalH = Math.max(rect[3] - rect[1], neededHeight);
+    const finalRect: RectTuple = [rect[0], rect[1], rect[0] + boxW, rect[1] + finalH];
+    if (finalH > rect[3] - rect[1] + 1) {
+      annot.setRect(finalRect);
+      annot.update();
     }
-    dev.fillText(txt, mupdf.Matrix.identity, mupdf.ColorSpace.DeviceRGB, color, 1);
+
+    const dl = new mupdf.DisplayList([0, 0, boxW, finalH]);
+    const dev = new mupdf.DisplayListDevice(dl);
+
+    let cursorY = padY;
+    for (const line of lines) {
+      const baselineY = cursorY + line.maxFontSize * 0.92;
+      for (const seg of line.segments) {
+        const { run, text, width, x } = seg;
+        const drawX = padX + x;
+        const size = Math.max(8, Math.min(72, run.fontSize));
+        const { font, syntheticBold } = this.resolveRunFont(run.fontFamily, Boolean(run.bold));
+        // Oblique shear matrix for italic (tan(12deg) ≈ 0.2125)
+        const shear = run.italic ? size * 0.2125 : 0;
+        const trm: mupdf.Matrix = [size, 0, shear, -size, drawX, baselineY];
+
+        const txt = new mupdf.Text();
+        txt.showString(font, trm, text);
+        dev.fillText(txt, mupdf.Matrix.identity, mupdf.ColorSpace.DeviceRGB, run.color, 1);
+        if (syntheticBold) {
+          const stroke = new mupdf.StrokeState({
+            lineCap: 'Round',
+            lineJoin: 'Round',
+            lineWidth: Math.max(0.35, size * 0.035),
+            miterLimit: 4,
+          });
+          dev.strokeText(
+            txt,
+            stroke,
+            mupdf.Matrix.identity,
+            mupdf.ColorSpace.DeviceRGB,
+            run.color,
+            1,
+          );
+          stroke.destroy();
+        }
+        txt.destroy();
+
+        const decoWidth = Math.max(0.75, size * 0.065);
+        if (run.underline && width > 0) {
+          const uY = baselineY + size * 0.14;
+          const p = new mupdf.Path();
+          p.moveTo(drawX, uY);
+          p.lineTo(drawX + width, uY);
+          const stroke = new mupdf.StrokeState({
+            lineCap: 'Butt',
+            lineJoin: 'Miter',
+            lineWidth: decoWidth,
+            miterLimit: 4,
+          });
+          dev.strokePath(p, stroke, mupdf.Matrix.identity, mupdf.ColorSpace.DeviceRGB, run.color, 1);
+          stroke.destroy();
+          p.destroy();
+        }
+
+        if (run.strike && width > 0) {
+          const sY = baselineY - size * 0.34;
+          const p = new mupdf.Path();
+          p.moveTo(drawX, sY);
+          p.lineTo(drawX + width, sY);
+          const stroke = new mupdf.StrokeState({
+            lineCap: 'Butt',
+            lineJoin: 'Miter',
+            lineWidth: decoWidth,
+            miterLimit: 4,
+          });
+          dev.strokePath(p, stroke, mupdf.Matrix.identity, mupdf.ColorSpace.DeviceRGB, run.color, 1);
+          stroke.destroy();
+          p.destroy();
+        }
+      }
+      cursorY += line.lineHeight;
+    }
+
     dev.close();
     annot.setAppearanceFromDisplayList(null, null, mupdf.Matrix.identity, dl);
-    txt.destroy();
     dev.destroy();
     dl.destroy();
+    return finalRect;
+  }
+
+  private readRichTextFromAnnot(annot: mupdf.PDFAnnotation): RichTextDoc | undefined {
+    try {
+      const obj = annot.getObject();
+      const raw = obj.get('E1RichText');
+      if (raw && !raw.isNull() && raw.isString()) {
+        const parsed = deserializeRichTextMetadata(raw.asString());
+        if (parsed) return parsed;
+      }
+    } catch {
+      // fall through
+    }
+    return undefined;
+  }
+
+  private writeRichTextToAnnot(annot: mupdf.PDFAnnotation, rich: RichTextDoc): void {
+    const obj = annot.getObject();
+    obj.put('E1RichText', this.doc.newString(serializeRichTextMetadata(rich)));
   }
 
   private serializeAnnotation(annot: mupdf.PDFAnnotation, index: number): AnnotationRecord {
@@ -246,6 +401,7 @@ export class PdfEditorEngine {
     let opacity = 1;
     let contents: string | undefined;
     let fontSize: number | undefined;
+    let richText: RichTextDoc | undefined;
     let lineStart: PointTuple | undefined;
     let lineEnd: PointTuple | undefined;
     let lineEndingEnd: string | undefined;
@@ -270,6 +426,7 @@ export class PdfEditorEngine {
     if (pdfType === 'FreeText') {
       kind = 'FreeText';
       contents = annot.getContents();
+      richText = this.readRichTextFromAnnot(annot);
       try {
         const da = annot.getDefaultAppearance();
         fontSize = da.size > 0 ? da.size : 14;
@@ -278,6 +435,12 @@ export class PdfEditorEngine {
         }
       } catch {
         fontSize = 14;
+      }
+      if (!richText && contents) {
+        richText = {
+          align: 'left',
+          runs: [{ text: contents, fontFamily: 'sans', fontSize: fontSize ?? 14, color }],
+        };
       }
     } else if (pdfType === 'Square') {
       kind = 'Square';
@@ -310,6 +473,7 @@ export class PdfEditorEngine {
       opacity,
       contents,
       fontSize,
+      richText,
       lineStart,
       lineEnd,
       lineEndingEnd,
@@ -328,19 +492,80 @@ export class PdfEditorEngine {
     pageIndex: number,
     opts: { rect: RectTuple; text: string; fontSize: number; color: RgbColor },
   ): AnnotationRecord {
+    const rich: RichTextDoc = {
+      align: 'left',
+      runs: [
+        {
+          text: opts.text,
+          fontFamily: 'sans',
+          fontSize: Math.max(8, Math.min(72, opts.fontSize || 14)),
+          color: opts.color,
+        },
+      ],
+    };
+    const created = this.addRichFreeText(pageIndex, { rect: opts.rect, rich });
+    if (!created) {
+      throw new Error('빈 글자 주석은 추가할 수 없습니다.');
+    }
+    return created;
+  }
+
+  addRichFreeText(
+    pageIndex: number,
+    opts: { rect: RectTuple; rich: RichTextDoc },
+  ): AnnotationRecord | null {
+    if (isRichTextEmpty(opts.rich)) {
+      return null;
+    }
     const page = this.loadPage(pageIndex);
     const rect = normalizeRect(opts.rect);
-    const fontSize = Math.max(8, Math.min(72, opts.fontSize || 14));
+    const first = opts.rich.runs[0];
+    const fontSize = Math.max(8, Math.min(72, first?.fontSize || 14));
+    const color = first?.color ?? [0.07, 0.07, 0.07];
+    const plain = richTextPlainText(opts.rich);
+
     const annot = page.createAnnotation('FreeText');
     annot.setRect(rect);
-    annot.setContents(opts.text);
-    annot.setDefaultAppearance('Helv', fontSize, opts.color);
+    annot.setContents(plain);
+    annot.setDefaultAppearance('Helv', fontSize, color);
     annot.setColor([]);
     annot.setBorderWidth(0);
+    this.writeRichTextToAnnot(annot, opts.rich);
     annot.update();
-    this.renderFreeTextAppearance(annot, rect, opts.text, fontSize, opts.color);
+    this.renderRichFreeTextAppearance(annot, rect, opts.rich);
     const list = this.listAnnotations(pageIndex);
     return list[list.length - 1];
+  }
+
+  updateRichFreeText(
+    pageIndex: number,
+    annotIndex: number,
+    opts: { rect?: RectTuple; rich: RichTextDoc },
+  ): AnnotationRecord | null {
+    if (isRichTextEmpty(opts.rich)) {
+      this.deleteAnnotation(pageIndex, annotIndex);
+      return null;
+    }
+    const page = this.loadPage(pageIndex);
+    const annots = page.getAnnotations();
+    const annot = annots[annotIndex];
+    if (!annot) {
+      throw new Error(`주석을 찾을 수 없습니다 (index=${annotIndex}).`);
+    }
+    const rect = opts.rect ? normalizeRect(opts.rect) : (annot.getRect() as RectTuple);
+    const first = opts.rich.runs[0];
+    const fontSize = Math.max(8, Math.min(72, first?.fontSize || 14));
+    const color = first?.color ?? [0.07, 0.07, 0.07];
+    const plain = richTextPlainText(opts.rich);
+
+    annot.setRect(rect);
+    annot.setContents(plain);
+    annot.setDefaultAppearance('Helv', fontSize, color);
+    annot.setColor([]);
+    this.writeRichTextToAnnot(annot, opts.rich);
+    annot.update();
+    this.renderRichFreeTextAppearance(annot, rect, opts.rich);
+    return this.serializeAnnotation(annot, annotIndex);
   }
 
   addSquare(
@@ -505,13 +730,18 @@ export class PdfEditorEngine {
         oldRect[2] + dx,
         oldRect[3] + dy,
       ];
-      const text = annot.getContents();
-      const da = annot.getDefaultAppearance();
-      const fontSize = da.size > 0 ? da.size : 14;
-      const color = toRgbColor(da.color);
+      const existingRich = this.readRichTextFromAnnot(annot);
       annot.setRect(newRect);
       annot.update();
-      this.renderFreeTextAppearance(annot, newRect, text, fontSize, color);
+      if (existingRich) {
+        this.renderRichFreeTextAppearance(annot, newRect, existingRich);
+      } else {
+        const text = annot.getContents();
+        const da = annot.getDefaultAppearance();
+        const fontSize = da.size > 0 ? da.size : 14;
+        const color = toRgbColor(da.color);
+        this.renderFreeTextAppearance(annot, newRect, text, fontSize, color);
+      }
     } else if (annot.hasRect()) {
       const oldRect = annot.getRect() as RectTuple;
       const newRect: RectTuple = [
@@ -552,15 +782,38 @@ export class PdfEditorEngine {
     if (pdfType === 'FreeText') {
       const rect = patch.rect ? normalizeRect(patch.rect) : (annot.getRect() as RectTuple);
       const da = annot.getDefaultAppearance();
+      const existingRich = this.readRichTextFromAnnot(annot);
       const nextText = patch.text !== undefined ? patch.text : annot.getContents();
-      const nextSize = patch.fontSize !== undefined ? Math.max(8, Math.min(72, patch.fontSize)) : da.size > 0 ? da.size : 14;
+      const nextSize =
+        patch.fontSize !== undefined
+          ? Math.max(8, Math.min(72, patch.fontSize))
+          : da.size > 0
+            ? da.size
+            : 14;
       const nextColor = patch.color !== undefined ? patch.color : toRgbColor(da.color);
+
+      const nextRich: RichTextDoc =
+        existingRich && patch.text === undefined
+          ? {
+              align: existingRich.align,
+              runs: existingRich.runs.map((r) => ({
+                ...r,
+                fontSize: patch.fontSize !== undefined ? nextSize : r.fontSize,
+                color: patch.color !== undefined ? nextColor : r.color,
+              })),
+            }
+          : {
+              align: existingRich?.align ?? 'left',
+              runs: [{ text: nextText, fontFamily: 'sans', fontSize: nextSize, color: nextColor }],
+            };
+
       annot.setRect(rect);
-      annot.setContents(nextText);
+      annot.setContents(richTextPlainText(nextRich));
       annot.setDefaultAppearance('Helv', nextSize, nextColor);
       annot.setColor([]);
+      this.writeRichTextToAnnot(annot, nextRich);
       annot.update();
-      this.renderFreeTextAppearance(annot, rect, nextText, nextSize, nextColor);
+      this.renderRichFreeTextAppearance(annot, rect, nextRich);
     } else {
       if (patch.rect && annot.hasRect()) {
         annot.setRect(normalizeRect(patch.rect));
@@ -601,7 +854,6 @@ export class PdfEditorEngine {
     const raw = rawBuf.asUint8Array().slice();
     rawBuf.destroy();
 
-    // Subset embedded fonts on a clean temporary copy so live doc stays editable
     const tempDoc = new mupdf.PDFDocument(raw);
     try {
       tempDoc.subsetFonts();
@@ -617,10 +869,12 @@ export class PdfEditorEngine {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    try {
-      this.font.destroy();
-    } catch {
-      // ignore
+    for (const f of [this.font, this.boldFont, this.serifFont, this.monoFont]) {
+      try {
+        f?.destroy();
+      } catch {
+        // ignore
+      }
     }
     try {
       this.doc.destroy();
