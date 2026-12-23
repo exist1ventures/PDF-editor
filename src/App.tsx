@@ -17,6 +17,7 @@ import {
   reorderPage,
   rotatePageBy90,
 } from './core/pageOps';
+import { pageIndexFromScroll } from './core/pageScroll';
 import { insertPastedImage } from './core/pasteImage';
 import {
   hexToRgb,
@@ -65,7 +66,7 @@ import {
   IconUndo,
 } from './components/Icons';
 import { LimitsModal } from './components/LimitsModal';
-import { PageCanvas, type EditorTool, type QuickTextSeed } from './components/PageCanvas';
+import { PageCanvas, PagePreview, type EditorTool, type QuickTextSeed } from './components/PageCanvas';
 import { ThumbnailSidebar, type ThumbnailEntry } from './components/ThumbnailSidebar';
 
 const COLOR_SWATCHES = ['#111111', '#c62828', '#1d4ed8', '#15803d', '#eab308', '#6b7280'];
@@ -163,11 +164,12 @@ export function App() {
     (eng: PdfEditorEngine, pageIdx: number): PointTuple => {
       const meta = eng.getPageMeta(pageIdx);
       const scroller = stageScrollRef.current;
-      if (!scroller) return [meta.width / 2, meta.height / 2];
-      const padLeft = 36;
-      const padTop = 28;
-      const centerX = (scroller.scrollLeft + scroller.clientWidth / 2 - padLeft) / zoom;
-      const centerY = (scroller.scrollTop + scroller.clientHeight / 2 - padTop) / zoom;
+      const surface = document.querySelector<HTMLElement>('[data-page-surface="true"]');
+      if (!scroller || !surface) return [meta.width / 2, meta.height / 2];
+      const viewRect = scroller.getBoundingClientRect();
+      const pageRect = surface.getBoundingClientRect();
+      const centerX = (viewRect.left + scroller.clientWidth / 2 - pageRect.left) / zoom;
+      const centerY = (viewRect.top + scroller.clientHeight / 2 - pageRect.top) / zoom;
       return [
         Math.max(40, Math.min(meta.width - 40, Number.isFinite(centerX) ? centerX : meta.width / 2)),
         Math.max(40, Math.min(meta.height - 40, Number.isFinite(centerY) ? centerY : meta.height / 2)),
@@ -199,6 +201,8 @@ export function App() {
         index: i,
         dataUrl: uint8ToPngDataUrl(png),
         rotation: meta.rotation,
+        width: meta.width,
+        height: meta.height,
       });
     }
     setThumbnails(list);
@@ -225,7 +229,13 @@ export function App() {
         setThumbnails((prev) =>
           prev.map((t) =>
             t.index === targetPage
-              ? { index: targetPage, dataUrl: uint8ToPngDataUrl(png), rotation: meta.rotation }
+              ? {
+                  index: targetPage,
+                  dataUrl: uint8ToPngDataUrl(png),
+                  rotation: meta.rotation,
+                  width: meta.width,
+                  height: meta.height,
+                }
               : t,
           ),
         );
@@ -288,6 +298,34 @@ export function App() {
     void runPageOcr(currentPage, true);
   }, [currentPage, isCurrentScanned, ocrBusy, runPageOcr]);
 
+  const pageFromStageScroll = (scroller: HTMLDivElement): number => {
+    const base = scroller.getBoundingClientRect().top - scroller.scrollTop;
+    const tops = Array.from(
+      scroller.querySelectorAll<HTMLElement>('[data-page-index]'),
+      (el) => el.getBoundingClientRect().top - base,
+    );
+    return pageIndexFromScroll(tops, scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight);
+  };
+
+  // Continuous scroll: the page under the viewport center becomes the current (editable) page
+  const handleStageScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const eng = engineRef.current;
+    // Keep an open text box on its page; switching would unmount it mid-typing
+    if (!eng || isInlineEditing) return;
+    const idx = pageFromStageScroll(e.currentTarget);
+    if (idx !== currentPage) {
+      setLastOcrLines(null);
+      syncPageView(eng, idx);
+    }
+  };
+
+  // Page changed by thumbnail click / page ops / undo, or zoom changed: bring the current page into view
+  useEffect(() => {
+    const scroller = stageScrollRef.current;
+    if (!scroller || pageFromStageScroll(scroller) === currentPage) return;
+    scroller.querySelector(`[data-page-index="${currentPage}"]`)?.scrollIntoView({ block: 'start' });
+  }, [currentPage, zoom]);
+
   const loadDocumentBytes = useCallback(
     async (bytes: Uint8Array, path: string, name: string) => {
       try {
@@ -302,6 +340,7 @@ export function App() {
         setSourcePath(path);
         setFileName(name);
         setSelectedPages(new Set());
+        stageScrollRef.current?.scrollTo(0, 0);
         rebuildThumbnails(nextEng);
         syncPageView(nextEng, 0);
         syncHistoryFlags();
@@ -1234,7 +1273,19 @@ export function App() {
               </div>
             )}
 
-            <div ref={stageScrollRef} className="stage-scroll">
+            <div ref={stageScrollRef} className="stage-scroll" onScroll={handleStageScroll}>
+              {thumbnails.map((thumb) => (
+                <div key={thumb.index} data-page-index={thumb.index}>
+                  {thumb.index !== currentPage ? (
+                    <PagePreview
+                      engine={eng}
+                      pageIndex={thumb.index}
+                      revision={revision}
+                      zoom={zoom}
+                      width={Math.round(thumb.width * zoom)}
+                      height={Math.round(thumb.height * zoom)}
+                    />
+                  ) : (
               <PageCanvas
                 engine={eng}
                 pageIndex={currentPage}
@@ -1337,6 +1388,9 @@ export function App() {
                   }
                 }}
               />
+                  )}
+                </div>
+              ))}
             </div>
           </main>
         </div>

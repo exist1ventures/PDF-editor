@@ -522,8 +522,9 @@ textarea {
   flex: 1;
   overflow: auto;
   display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
   padding: 28px 36px 48px;
 }
 

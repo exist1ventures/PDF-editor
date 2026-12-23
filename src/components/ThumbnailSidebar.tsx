@@ -4,6 +4,9 @@ export interface ThumbnailEntry {
   index: number;
   dataUrl: string;
   rotation: number;
+  /** Page size in PDF points, used to lay out the scroll column */
+  width: number;
+  height: number;
 }
 
 interface ThumbnailSidebarProps {

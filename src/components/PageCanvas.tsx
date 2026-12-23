@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   rgbToHex,
   type AnnotationRecord,
@@ -70,6 +70,58 @@ type InlineBoxSession =
   | { mode: 'new'; key: number; rect: RectTuple; initialDoc: RichTextDoc }
   | { mode: 'edit'; key: number; annotIndex: number; rect: RectTuple; initialDoc: RichTextDoc };
 
+function drawPageToCanvas(canvas: HTMLCanvasElement, engine: PdfEditorEngine, pageIndex: number, zoom: number) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const rendered = engine.renderPage(pageIndex, zoom * dpr);
+  canvas.width = rendered.width;
+  canvas.height = rendered.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rendered.rgba), rendered.width, rendered.height), 0, 0);
+}
+
+interface PagePreviewProps {
+  engine: PdfEditorEngine;
+  pageIndex: number;
+  revision: number;
+  zoom: number;
+  width: number;
+  height: number;
+}
+
+/** Read-only page in the scroll column; renders only near the viewport and frees its bitmap when far away. */
+export function PagePreview({ engine, pageIndex, revision, zoom, width, height }: PagePreviewProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isNear, setIsNear] = useState(false);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([entry]) => setIsNear(entry.isIntersecting), {
+      rootMargin: '100% 0px',
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!isNear) {
+      canvas.width = 0;
+      canvas.height = 0;
+      return;
+    }
+    drawPageToCanvas(canvas, engine, pageIndex, zoom);
+  }, [engine, isNear, pageIndex, revision, zoom]);
+
+  return (
+    <div className="page-surface" style={{ width, height }}>
+      <canvas ref={canvasRef} className="page-canvas" style={{ width, height }} />
+    </div>
+  );
+}
+
 export function PageCanvas({
   engine,
   pageIndex,
@@ -129,25 +181,11 @@ export function PageCanvas({
     onInlineEditingChange(inlineBox !== null || origEditPopover !== null);
   }, [inlineBox, onInlineEditingChange, origEditPopover]);
 
-  // Render MuPDF pixmap onto HiDPI canvas
-  useEffect(() => {
+  // Render MuPDF pixmap onto HiDPI canvas (layout effect: real page size before first paint, no jump in the scroll column)
+  useLayoutEffect(() => {
     const meta = engine.getPageMeta(pageIndex);
     setPageSize({ width: meta.width, height: meta.height });
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rendered = engine.renderPage(pageIndex, zoom * dpr);
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = rendered.width;
-    canvas.height = rendered.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const imageData = new ImageData(
-      new Uint8ClampedArray(rendered.rgba),
-      rendered.width,
-      rendered.height,
-    );
-    ctx.putImageData(imageData, 0, 0);
+    if (canvasRef.current) drawPageToCanvas(canvasRef.current, engine, pageIndex, zoom);
   }, [engine, pageIndex, revision, zoom]);
 
   // Reset transient editing when switching pages
