@@ -66,7 +66,13 @@ import {
   IconUndo,
 } from './components/Icons';
 import { LimitsModal } from './components/LimitsModal';
-import { PageCanvas, PagePreview, type EditorTool, type QuickTextSeed } from './components/PageCanvas';
+import {
+  PageCanvas,
+  PagePreview,
+  type CropRequest,
+  type EditorTool,
+  type QuickTextSeed,
+} from './components/PageCanvas';
 import { ThumbnailSidebar, type ThumbnailEntry } from './components/ThumbnailSidebar';
 
 const COLOR_SWATCHES = ['#111111', '#c62828', '#1d4ed8', '#15803d', '#eab308', '#6b7280'];
@@ -135,6 +141,7 @@ export function App() {
   const [selectedAnnotIndex, setSelectedAnnotIndex] = useState<number | null>(null);
   const [isInlineEditing, setIsInlineEditing] = useState(false);
   const [quickTextSeed, setQuickTextSeed] = useState<QuickTextSeed | null>(null);
+  const [cropRequest, setCropRequest] = useState<CropRequest | null>(null);
   const [isPageDropActive, setIsPageDropActive] = useState(false);
   const [zoom, setZoom] = useState(1.15);
   const [revision, setRevision] = useState(0);
@@ -1096,6 +1103,17 @@ export function App() {
             </div>
           )}
 
+          {selectedAnnot?.kind === 'Stamp' && selectedAnnotIndex !== null && (
+            <button
+              type="button"
+              className="tool-btn outline"
+              title="자르기 (그림 더블클릭)"
+              onClick={() => setCropRequest({ id: Date.now(), annotIndex: selectedAnnotIndex })}
+            >
+              자르기
+            </button>
+          )}
+
           {selectedAnnotIndex !== null && (
             <button
               type="button"
@@ -1299,8 +1317,10 @@ export function App() {
                 selectedAnnotIndex={selectedAnnotIndex}
                 textLines={textLines}
                 quickTextSeed={quickTextSeed}
+                cropRequest={cropRequest}
                 isDropHighlighted={isPageDropActive}
                 onQuickTextConsumed={() => setQuickTextSeed(null)}
+                onCropRequestConsumed={() => setCropRequest(null)}
                 onHtmlDragOver={handleHtmlDragOver}
                 onHtmlDragLeave={handleHtmlDragLeave}
                 onHtmlDrop={(e) => void handleHtmlDrop(e)}
@@ -1371,6 +1391,22 @@ export function App() {
                 onMoveAnnot={(annotIndex, dx, dy) => {
                   eng.moveAnnotation(currentPage, annotIndex, dx, dy);
                   commitChange('주석 이동', currentPage, false, annotIndex);
+                }}
+                onResizeAnnot={(annotIndex, rect) => {
+                  try {
+                    eng.updateAnnotationStyle(currentPage, annotIndex, { rect });
+                    commitChange('그림 크기 조절', currentPage, false, annotIndex);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '그림 크기 조절 실패', 'error');
+                  }
+                }}
+                onCropAnnot={(annotIndex, crop) => {
+                  try {
+                    eng.cropImageStamp(currentPage, annotIndex, crop);
+                    commitChange('그림 자르기', currentPage, false, annotIndex);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '그림 자르기 실패', 'error');
+                  }
                 }}
                 onReplaceTextLine={(line, newText) => {
                   try {

@@ -9,6 +9,7 @@ import {
   type RichTextDoc,
   type RichTextRun,
 } from './richText';
+import { clampCropRect, cropToSourcePixels } from './imageTransform';
 
 export type RgbColor = [number, number, number];
 export type RectTuple = [number, number, number, number];
@@ -136,6 +137,25 @@ export function wrapTextToWidth(font: mupdf.Font, text: string, fontSize: number
     if (current.length > 0) lines.push(current);
   }
   return lines.length > 0 ? lines : [''];
+}
+
+/** Copy a pixel window out of a pixmap; alpha-only (soft mask) pixmaps become DeviceGray. Frees `src`. */
+function cropPixmap(
+  src: mupdf.Pixmap,
+  r: { x: number; y: number; width: number; height: number },
+): mupdf.Pixmap {
+  const cs = src.getColorSpace();
+  const n = src.getStride() / src.getWidth();
+  const out = new mupdf.Pixmap(cs ?? mupdf.ColorSpace.DeviceGray, [0, 0, r.width, r.height], cs ? Boolean(src.getAlpha()) : false);
+  const from = src.getPixels();
+  const to = out.getPixels();
+  const stride = src.getStride();
+  for (let row = 0; row < r.height; row += 1) {
+    const start = (r.y + row) * stride + r.x * n;
+    to.set(from.subarray(start, start + r.width * n), row * r.width * n);
+  }
+  src.destroy();
+  return out;
 }
 
 export class PdfEditorEngine {
@@ -627,6 +647,45 @@ export class PdfEditorEngine {
     img.destroy();
     const list = this.listAnnotations(pageIndex);
     return list[list.length - 1];
+  }
+
+  /** Crop a placed image: keeps only the source pixels under `crop` (page points) and shrinks the stamp to it. */
+  cropImageStamp(pageIndex: number, annotIndex: number, crop: RectTuple): AnnotationRecord {
+    const annot = this.loadPage(pageIndex).getAnnotations()[annotIndex];
+    if (!annot || annot.getType() !== 'Stamp') {
+      throw new Error(`자를 그림을 찾을 수 없습니다 (index=${annotIndex}).`);
+    }
+    const refs: mupdf.PDFObject[] = [];
+    try {
+      annot
+        .getObject()
+        .get('AP')
+        .get('N')
+        .get('Resources')
+        .get('XObject')
+        .forEach((v) => {
+          if (v.get('Subtype').isName() && v.get('Subtype').asName() === 'Image') refs.push(v);
+        });
+    } catch {
+      // no appearance image: handled below
+    }
+    if (refs.length === 0) {
+      throw new Error('이 도장에는 자를 수 있는 그림이 없습니다.');
+    }
+    const bounds = annot.getRect() as RectTuple;
+    const rect = clampCropRect(crop, bounds);
+    const src = this.doc.loadImage(refs[0]);
+    const px = cropToSourcePixels(rect, bounds, src.getWidth(), src.getHeight());
+    const srcMask = src.getMask();
+    const maskPix = srcMask ? cropPixmap(srcMask.toPixmap(), px) : null;
+    const mask = maskPix ? new mupdf.Image(maskPix) : undefined;
+    const basePix = cropPixmap(src.toPixmap(), px);
+    const img = new mupdf.Image(basePix, mask);
+    annot.setRect(rect);
+    annot.setStampImage(img);
+    annot.update();
+    for (const d of [img, basePix, mask, maskPix, srcMask, src]) d?.destroy();
+    return this.serializeAnnotation(annot, annotIndex);
   }
 
   addInk(

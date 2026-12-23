@@ -10,6 +10,7 @@ import {
 import { createRichTextDoc, type RichTextDoc, type RichTextStyle } from '../core/richText';
 import { findTextLineAtPoint, type TextLineInfo } from '../core/textEdit';
 import { InlineTextBox } from './InlineTextBox';
+import { moveCropEdge, resizeFromCorner, type Corner, type Edge } from '../core/imageTransform';
 
 export type EditorTool =
   | 'select'
@@ -28,6 +29,11 @@ export interface QuickTextSeed {
   center: PointTuple;
 }
 
+export interface CropRequest {
+  id: number;
+  annotIndex: number;
+}
+
 interface PageCanvasProps {
   engine: PdfEditorEngine;
   pageIndex: number;
@@ -41,8 +47,10 @@ interface PageCanvasProps {
   selectedAnnotIndex: number | null;
   textLines: TextLineInfo[];
   quickTextSeed: QuickTextSeed | null;
+  cropRequest: CropRequest | null;
   isDropHighlighted?: boolean;
   onQuickTextConsumed: () => void;
+  onCropRequestConsumed: () => void;
   onHtmlDragOver?: (e: React.DragEvent<HTMLDivElement>) => void;
   onHtmlDragLeave?: (e: React.DragEvent<HTMLDivElement>) => void;
   onHtmlDrop?: (e: React.DragEvent<HTMLDivElement>) => void;
@@ -56,6 +64,8 @@ interface PageCanvasProps {
   onAddInk: (strokes: PointTuple[][]) => void;
   onAddHighlight: (start: PointTuple, end: PointTuple) => void;
   onMoveAnnot: (annotIndex: number, dx: number, dy: number) => void;
+  onResizeAnnot: (annotIndex: number, rect: RectTuple) => void;
+  onCropAnnot: (annotIndex: number, crop: RectTuple) => void;
   onReplaceTextLine: (line: TextLineInfo, newText: string) => void;
 }
 
@@ -64,7 +74,18 @@ type DragDraft =
   | { kind: 'line' | 'arrow'; start: PointTuple; current: PointTuple }
   | { kind: 'highlight'; start: PointTuple; current: PointTuple }
   | { kind: 'ink'; points: PointTuple[] }
-  | { kind: 'move-annot'; annotIndex: number; start: PointTuple; dx: number; dy: number };
+  | { kind: 'move-annot'; annotIndex: number; start: PointTuple; dx: number; dy: number }
+  | { kind: 'resize-annot'; annotIndex: number; corner: Corner; origin: RectTuple; rect: RectTuple }
+  | { kind: 'crop-edge'; edge: Edge };
+
+interface CropSession {
+  annotIndex: number;
+  bounds: RectTuple;
+  crop: RectTuple;
+}
+
+const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se'];
+const EDGES: Edge[] = ['n', 's', 'e', 'w'];
 
 type InlineBoxSession =
   | { mode: 'new'; key: number; rect: RectTuple; initialDoc: RichTextDoc }
@@ -135,8 +156,10 @@ export function PageCanvas({
   selectedAnnotIndex,
   textLines,
   quickTextSeed,
+  cropRequest,
   isDropHighlighted = false,
   onQuickTextConsumed,
+  onCropRequestConsumed,
   onHtmlDragOver,
   onHtmlDragLeave,
   onHtmlDrop,
@@ -150,6 +173,8 @@ export function PageCanvas({
   onAddInk,
   onAddHighlight,
   onMoveAnnot,
+  onResizeAnnot,
+  onCropAnnot,
   onReplaceTextLine,
 }: PageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -166,6 +191,7 @@ export function PageCanvas({
     null,
   );
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
+  const [cropSession, setCropSession] = useState<CropSession | null>(null);
 
   const defaultTextStyle: RichTextStyle = {
     fontFamily: 'sans',
@@ -178,8 +204,9 @@ export function PageCanvas({
   };
 
   useEffect(() => {
-    onInlineEditingChange(inlineBox !== null || origEditPopover !== null);
-  }, [inlineBox, onInlineEditingChange, origEditPopover]);
+    // Crop mode counts as inline editing: App then leaves keys, paste and page switching alone
+    onInlineEditingChange(inlineBox !== null || origEditPopover !== null || cropSession !== null);
+  }, [cropSession, inlineBox, onInlineEditingChange, origEditPopover]);
 
   // Render MuPDF pixmap onto HiDPI canvas (layout effect: real page size before first paint, no jump in the scroll column)
   useLayoutEffect(() => {
@@ -194,6 +221,45 @@ export function PageCanvas({
     setOrigEditPopover(null);
     setDraft(null);
   }, [pageIndex]);
+
+  // Any document change (commit, undo) ends crop mode: the annotation index may no longer match
+  useEffect(() => {
+    setCropSession(null);
+  }, [pageIndex, revision]);
+
+  const startCrop = (annotIndex: number) => {
+    const target = annotations[annotIndex];
+    if (!target || target.kind !== 'Stamp') return;
+    setDraft(null);
+    setCropSession({ annotIndex, bounds: target.bounds, crop: target.bounds });
+  };
+
+  // Toolbar '자르기' button request
+  useEffect(() => {
+    if (!cropRequest) return;
+    startCrop(cropRequest.annotIndex);
+    onCropRequestConsumed();
+  }, [cropRequest]);
+
+  // Crop mode keys: Enter confirms, Esc cancels
+  useEffect(() => {
+    if (!cropSession) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const session = cropSession;
+        setCropSession(null);
+        if (session.crop.some((v, i) => Math.abs(v - session.bounds[i]) > 0.01)) {
+          onCropAnnot(session.annotIndex, session.crop);
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        setCropSession(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cropSession, onCropAnnot]);
 
   // Handle "type anywhere when nothing is selected" quick box request
   useEffect(() => {
@@ -247,6 +313,23 @@ export function PageCanvas({
     if (inlineBox) return;
 
     const pt = clientToPdfPoint(e.clientX, e.clientY);
+    const handle = (e.target as Element).getAttribute('data-handle');
+
+    if (cropSession) {
+      // In crop mode only the edge handles react; Enter / Esc finish
+      if (handle && (EDGES as string[]).includes(handle)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDraft({ kind: 'crop-edge', edge: handle as Edge });
+      }
+      return;
+    }
+
+    if (tool === 'select' && handle && selectedAnnotIndex !== null && annotations[selectedAnnotIndex]) {
+      const origin = annotations[selectedAnnotIndex].bounds;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDraft({ kind: 'resize-annot', annotIndex: selectedAnnotIndex, corner: handle as Corner, origin, rect: origin });
+      return;
+    }
 
     if (tool === 'edit-text') {
       const hit = findTextLineAtPoint(textLines, pt[0], pt[1], 4);
@@ -305,7 +388,13 @@ export function PageCanvas({
     }
 
     if (!draft) return;
-    if (draft.kind === 'move-annot') {
+    if (draft.kind === 'resize-annot') {
+      setDraft({ ...draft, rect: resizeFromCorner(draft.origin, draft.corner, pt, !e.shiftKey) });
+    } else if (draft.kind === 'crop-edge') {
+      if (cropSession) {
+        setCropSession({ ...cropSession, crop: moveCropEdge(cropSession.crop, draft.edge, pt, cropSession.bounds) });
+      }
+    } else if (draft.kind === 'move-annot') {
       setDraft({
         ...draft,
         dx: pt[0] - draft.start[0],
@@ -331,7 +420,11 @@ export function PageCanvas({
     const finished = draft;
     setDraft(null);
 
-    if (finished.kind === 'move-annot') {
+    if (finished.kind === 'resize-annot') {
+      if (finished.rect.some((v, i) => Math.abs(v - finished.origin[i]) > 0.5)) {
+        onResizeAnnot(finished.annotIndex, finished.rect);
+      }
+    } else if (finished.kind === 'move-annot') {
       if (Math.hypot(finished.dx, finished.dy) >= 2) {
         onMoveAnnot(finished.annotIndex, finished.dx, finished.dy);
       }
@@ -375,6 +468,11 @@ export function PageCanvas({
     const hitIdx = hitTestAnnot(pt);
     if (hitIdx === null) return;
     const target = annotations[hitIdx];
+    if (target.kind === 'Stamp' && tool === 'select') {
+      onSelectAnnot(hitIdx);
+      startCrop(hitIdx);
+      return;
+    }
     if (target.kind === 'FreeText') {
       const restoredDoc: RichTextDoc =
         target.richText ??
@@ -484,18 +582,76 @@ export function PageCanvas({
             draft?.kind === 'move-annot' && draft.annotIndex === selectedAnnotIndex
               ? draft.dy
               : 0;
-          const [x0, y0, x1, y1] = sel.bounds;
+          const resizing =
+            draft?.kind === 'resize-annot' && draft.annotIndex === selectedAnnotIndex ? draft.rect : null;
+          const [x0, y0, x1, y1] = resizing ?? sel.bounds;
+          if (cropSession) return null;
+          const hs = 8 / zoom;
+          const showHandles = sel.kind === 'Stamp' && tool === 'select';
           return (
-            <rect
-              x={x0 + dx - 3}
-              y={y0 + dy - 3}
-              width={Math.max(12, x1 - x0 + 6)}
-              height={Math.max(12, y1 - y0 + 6)}
-              fill="rgba(17, 17, 17, 0.04)"
-              stroke="#111111"
-              strokeWidth={1.2}
-              strokeDasharray="4 3"
-            />
+            <>
+              <rect
+                x={x0 + dx - 3}
+                y={y0 + dy - 3}
+                width={Math.max(12, x1 - x0 + 6)}
+                height={Math.max(12, y1 - y0 + 6)}
+                fill="rgba(17, 17, 17, 0.04)"
+                stroke="#111111"
+                strokeWidth={1.2}
+                strokeDasharray="4 3"
+              />
+              {showHandles &&
+                CORNERS.map((c) => (
+                  <rect
+                    key={c}
+                    data-handle={c}
+                    x={(c.includes('w') ? x0 : x1) + dx - hs / 2}
+                    y={(c.includes('n') ? y0 : y1) + dy - hs / 2}
+                    width={hs}
+                    height={hs}
+                    fill="#ffffff"
+                    stroke="#111111"
+                    strokeWidth={1 / zoom}
+                    style={{ cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize' }}
+                  />
+                ))}
+            </>
+          );
+        })()}
+
+        {cropSession && (() => {
+          const [bx0, by0, bx1, by1] = cropSession.bounds;
+          const [cx0, cy0, cx1, cy1] = cropSession.crop;
+          const hs = 8 / zoom;
+          const mid: Record<Edge, PointTuple> = {
+            n: [(cx0 + cx1) / 2, cy0],
+            s: [(cx0 + cx1) / 2, cy1],
+            w: [cx0, (cy0 + cy1) / 2],
+            e: [cx1, (cy0 + cy1) / 2],
+          };
+          return (
+            <>
+              <path
+                d={`M${bx0},${by0}H${bx1}V${by1}H${bx0}Z M${cx0},${cy0}V${cy1}H${cx1}V${cy0}Z`}
+                fill="rgba(17, 17, 17, 0.45)"
+                fillRule="evenodd"
+              />
+              <rect x={cx0} y={cy0} width={cx1 - cx0} height={cy1 - cy0} fill="none" stroke="#111111" strokeWidth={1.2 / zoom} />
+              {EDGES.map((edge) => (
+                <rect
+                  key={edge}
+                  data-handle={edge}
+                  x={mid[edge][0] - (edge === 'n' || edge === 's' ? hs : hs / 2)}
+                  y={mid[edge][1] - (edge === 'n' || edge === 's' ? hs / 2 : hs)}
+                  width={edge === 'n' || edge === 's' ? hs * 2 : hs}
+                  height={edge === 'n' || edge === 's' ? hs : hs * 2}
+                  fill="#ffffff"
+                  stroke="#111111"
+                  strokeWidth={1 / zoom}
+                  style={{ cursor: edge === 'n' || edge === 's' ? 'ns-resize' : 'ew-resize' }}
+                />
+              ))}
+            </>
           );
         })()}
 
@@ -571,6 +727,18 @@ export function PageCanvas({
             }
           }}
         />
+      )}
+
+      {cropSession && (
+        <div
+          className="inline-editor-popover"
+          style={{
+            left: Math.max(8, Math.min(displayWidth - 280, cropSession.bounds[0] * zoom)),
+            top: Math.max(8, Math.min(displayHeight - 40, cropSession.bounds[3] * zoom + 6)),
+          }}
+        >
+          <div className="inline-editor-label">자르기: 가장자리를 끌어 조절 · Enter 적용 · Esc 취소</div>
+        </div>
       )}
 
       {origEditPopover && origPopoverPos && (
