@@ -65,6 +65,8 @@ npm install
 npm run typecheck
 npm test
 npm run build
-# Rust 빌드 전 memory_pressure 25% 이상 확인 필요
-PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=2 npm run tauri -- build --bundles app
+# Rust 빌드 전 memory_pressure 25% 이상 확인 필요 (빌드 + ad-hoc 재서명 + codesign 검증 포함)
+npm run build:app
+# 이미 빌드된 번들 서명 검증만 실행
+npm run verify:codesign
 ```

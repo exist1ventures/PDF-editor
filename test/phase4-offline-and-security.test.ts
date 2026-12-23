@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -84,5 +85,23 @@ describe('Phase 4: Offline guarantee (0 internet), Tauri config, README license,
       const unexpected = urls.filter((u) => !allowedVendorStrings.has(u));
       expect(unexpected, `Unexpected external URLs in ${file}: ${unexpected.join(', ')}`).toEqual([]);
     }
+  });
+
+  it('passes macOS codesign -v --deep verification when release .app bundle is present', () => {
+    const appPath = path.join(
+      ROOT,
+      'src-tauri',
+      'target',
+      'release',
+      'bundle',
+      'macos',
+      'PDF 편집.app',
+    );
+    if (process.platform !== 'darwin' || !fs.existsSync(appPath)) {
+      return;
+    }
+    expect(() =>
+      execFileSync('codesign', ['-v', '--deep', '--strict', appPath], { stdio: 'pipe' }),
+    ).not.toThrow();
   });
 });
