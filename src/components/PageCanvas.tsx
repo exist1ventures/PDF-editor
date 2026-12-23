@@ -41,7 +41,11 @@ interface PageCanvasProps {
   selectedAnnotIndex: number | null;
   textLines: TextLineInfo[];
   quickTextSeed: QuickTextSeed | null;
+  isDropHighlighted?: boolean;
   onQuickTextConsumed: () => void;
+  onHtmlDragOver?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onHtmlDragLeave?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onHtmlDrop?: (e: React.DragEvent<HTMLDivElement>) => void;
   onInlineEditingChange: (isEditing: boolean) => void;
   onSelectAnnot: (index: number | null) => void;
   onAddRichFreeText: (rect: RectTuple, rich: RichTextDoc) => void;
@@ -79,7 +83,11 @@ export function PageCanvas({
   selectedAnnotIndex,
   textLines,
   quickTextSeed,
+  isDropHighlighted = false,
   onQuickTextConsumed,
+  onHtmlDragOver,
+  onHtmlDragLeave,
+  onHtmlDrop,
   onInlineEditingChange,
   onSelectAnnot,
   onAddRichFreeText,
@@ -374,14 +382,24 @@ export function PageCanvas({
   return (
     <div
       ref={surfaceRef}
-      className="page-surface"
+      data-page-surface="true"
+      className={`page-surface${isDropHighlighted ? ' drop-active' : ''}`}
       style={{ width: displayWidth, height: displayHeight }}
+      onDragOver={onHtmlDragOver}
+      onDragLeave={onHtmlDragLeave}
+      onDrop={onHtmlDrop}
     >
       <canvas
         ref={canvasRef}
         className="page-canvas"
         style={{ width: displayWidth, height: displayHeight }}
       />
+
+      {isDropHighlighted && (
+        <div className="page-drop-overlay" aria-hidden="true">
+          <span className="page-drop-badge">여기에 놓아 그림 넣기</span>
+        </div>
+      )}
 
       <svg
         className="page-overlay"

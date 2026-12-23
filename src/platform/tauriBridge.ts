@@ -11,6 +11,30 @@ export interface OpenedFile {
   bytes: Uint8Array;
 }
 
+export interface DroppedFileResult {
+  kind: 'image' | 'pdf';
+  mime: string;
+  fileName: string;
+  bytes: Uint8Array;
+}
+
+export interface NativeDragStatePayload {
+  phase: 'over' | 'leave';
+  x: number;
+  y: number;
+}
+
+export interface NativeDropPayload {
+  kind: 'files' | 'image-bytes' | 'url-only' | 'error';
+  paths: string[];
+  bytesBase64?: string | null;
+  fileName?: string | null;
+  url?: string | null;
+  message?: string | null;
+  x: number;
+  y: number;
+}
+
 export interface BundledFontSet {
   regular: Uint8Array;
   extra: ExtraFontBytes;
@@ -32,6 +56,15 @@ function uint8ToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
+}
+
+export function base64ToUint8(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
 }
 
 async function readLocalBytes(filePath: string): Promise<Uint8Array> {
@@ -143,6 +176,50 @@ export async function runOfflineVisionOcr(pagePngBytes: Uint8Array): Promise<Ocr
   }
   return invoke<OcrLine[]>('run_vision_ocr', {
     imagePngBase64: uint8ToBase64(pagePngBytes),
+  });
+}
+
+export async function readDroppedFile(filePath: string): Promise<DroppedFileResult> {
+  const res = await invoke<{
+    kind: 'image' | 'pdf';
+    mime: string;
+    fileName: string;
+    bytesBase64: string;
+  }>('read_dropped_file', { path: filePath });
+  return {
+    kind: res.kind,
+    mime: res.mime,
+    fileName: res.fileName,
+    bytes: base64ToUint8(res.bytesBase64),
+  };
+}
+
+export async function convertImageBytesToPngNative(
+  bytes: Uint8Array,
+  extension: string,
+): Promise<Uint8Array> {
+  const pngB64 = await invoke<string>('convert_image_bytes_to_png', {
+    bytesBase64: uint8ToBase64(bytes),
+    extension,
+  });
+  return base64ToUint8(pngB64);
+}
+
+export async function subscribeNativeDragState(
+  handler: (payload: NativeDragStatePayload) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<NativeDragStatePayload>('native-drag-state', (event) => {
+    if (event.payload) handler(event.payload);
+  });
+}
+
+export async function subscribeNativeDropPayload(
+  handler: (payload: NativeDropPayload) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<NativeDropPayload>('native-drop-payload', (event) => {
+    if (event.payload) handler(event.payload);
   });
 }
 

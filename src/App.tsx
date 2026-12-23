@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  classifyHtmlDropTransfer,
+  clientPointToPageDropPoint,
+  inspectAndRenderSinglePagePdf,
+  NO_DOCUMENT_IMAGE_DROP_MESSAGE,
+  URL_ONLY_DROP_MESSAGE,
+} from './core/dropImage';
 import { DocumentHistory } from './core/history';
 import { SCANNED_PAGE_GUIDE } from './core/limits';
 import { applyOcrAsEditableBoxes, applyOcrInvisibleTextLayer, type OcrLine } from './core/ocr';
@@ -24,15 +31,22 @@ import type { RichTextDoc } from './core/richText';
 import { defaultEditedFilePath } from './core/saveGuard';
 import { extractTextLines, replaceTextLine, type TextLineInfo } from './core/textEdit';
 import {
+  base64ToUint8,
+  convertImageBytesToPngNative,
   isTauriRuntime,
   loadBundledFontSetInBrowser,
   openPdfByPath,
   pickAndOpenPdf,
   pickImageFile,
+  readDroppedFile,
   runOfflineVisionOcr,
   savePdfAsDialog,
   subscribeFileOpenEvent,
+  subscribeNativeDragState,
+  subscribeNativeDropPayload,
   type BundledFontSet,
+  type NativeDragStatePayload,
+  type NativeDropPayload,
 } from './platform/tauriBridge';
 import {
   IconArrow,
@@ -120,6 +134,7 @@ export function App() {
   const [selectedAnnotIndex, setSelectedAnnotIndex] = useState<number | null>(null);
   const [isInlineEditing, setIsInlineEditing] = useState(false);
   const [quickTextSeed, setQuickTextSeed] = useState<QuickTextSeed | null>(null);
+  const [isPageDropActive, setIsPageDropActive] = useState(false);
   const [zoom, setZoom] = useState(1.15);
   const [revision, setRevision] = useState(0);
 
@@ -387,6 +402,186 @@ export function App() {
     },
     [commitChange, currentPage, getVisiblePageCenter, showToast],
   );
+
+  const resolvePageDropHit = useCallback(
+    (clientX: number, clientY: number) => {
+      const eng = engineRef.current;
+      if (!eng) return null;
+      const meta = eng.getPageMeta(currentPage);
+      const el = document.querySelector<HTMLElement>('[data-page-surface="true"]');
+      const rect = el ? el.getBoundingClientRect() : null;
+      return clientPointToPageDropPoint(clientX, clientY, rect, zoom, meta.width, meta.height);
+    },
+    [currentPage, zoom],
+  );
+
+  const insertImageAtDropPoint = useCallback(
+    (imageBytes: Uint8Array, clientX: number, clientY: number, label = '그림 끌어다 놓기') => {
+      const eng = engineRef.current;
+      if (!eng) {
+        showToast(NO_DOCUMENT_IMAGE_DROP_MESSAGE, 'warn');
+        return;
+      }
+      const hit = resolvePageDropHit(clientX, clientY);
+      const targetPoint = hit?.inside ? hit.point : getVisiblePageCenter(eng, currentPage);
+      const created = insertPastedImage(eng, currentPage, imageBytes, targetPoint);
+      commitChange(label, currentPage, false, created.index);
+      setTool('select');
+      showToast('그림을 놓은 위치에 넣었습니다. 끌어서 옮길 수 있어요.');
+    },
+    [commitChange, currentPage, getVisiblePageCenter, resolvePageDropHit, showToast],
+  );
+
+  const handleDroppedPdfBytes = useCallback(
+    async (pdfBytes: Uint8Array, pdfName: string, pdfPath: string, clientX: number, clientY: number) => {
+      const eng = engineRef.current;
+      if (!eng) {
+        await loadDocumentBytes(pdfBytes, pdfPath, pdfName);
+        return;
+      }
+      const inspected = inspectAndRenderSinglePagePdf(pdfBytes, 2.0);
+      if (inspected.pageCount === 1 && inspected.firstPagePng) {
+        insertImageAtDropPoint(inspected.firstPagePng, clientX, clientY, '1쪽 PDF 그림 삽입');
+        showToast(`${pdfName} (1쪽)을 놓은 위치에 그림으로 넣었습니다.`);
+      } else {
+        const added = mergePdfAfter(eng, currentPage, pdfBytes);
+        setSelectedPages(new Set());
+        commitChange(`PDF 합치기 (+${added}쪽)`, currentPage + 1, true);
+        showToast(`${pdfName} (${added}쪽)을 현재 페이지 뒤에 합쳤습니다.`);
+      }
+    },
+    [commitChange, currentPage, insertImageAtDropPoint, loadDocumentBytes, showToast],
+  );
+
+  const handleNativeDragState = useCallback(
+    (payload: NativeDragStatePayload) => {
+      if (payload.phase !== 'over' || !engineRef.current) {
+        setIsPageDropActive(false);
+        return;
+      }
+      const hit = resolvePageDropHit(payload.x, payload.y);
+      setIsPageDropActive(Boolean(hit?.inside));
+    },
+    [resolvePageDropHit],
+  );
+
+  const handleNativeDrop = useCallback(
+    async (payload: NativeDropPayload) => {
+      setIsPageDropActive(false);
+      if (payload.kind === 'url-only') {
+        showToast(payload.message || URL_ONLY_DROP_MESSAGE, 'warn');
+        return;
+      }
+      if (payload.kind === 'error') {
+        showToast(payload.message || '끌어다 놓은 파일을 처리하지 못했습니다.', 'error');
+        return;
+      }
+      if (payload.kind === 'image-bytes' && payload.bytesBase64) {
+        try {
+          const bytes = base64ToUint8(payload.bytesBase64);
+          insertImageAtDropPoint(bytes, payload.x, payload.y);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '그림 삽입에 실패했습니다.', 'error');
+        }
+        return;
+      }
+      if (payload.kind === 'files' && payload.paths.length > 0) {
+        const filePath = payload.paths[0];
+        try {
+          const dropped = await readDroppedFile(filePath);
+          if (dropped.kind === 'pdf') {
+            await handleDroppedPdfBytes(dropped.bytes, dropped.fileName, filePath, payload.x, payload.y);
+          } else {
+            insertImageAtDropPoint(dropped.bytes, payload.x, payload.y);
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '끌어다 놓은 파일을 읽지 못했습니다.', 'error');
+        }
+      }
+    },
+    [handleDroppedPdfBytes, insertImageAtDropPoint, showToast],
+  );
+
+  const handleHtmlDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const dt = e.dataTransfer;
+    if (!dt) return;
+    const types = Array.from(dt.types);
+    const hasExternalPayload =
+      types.includes('Files') ||
+      types.includes('text/uri-list') ||
+      types.includes('text/html');
+    if (!hasExternalPayload) return;
+    e.preventDefault();
+    dt.dropEffect = 'copy';
+    setIsPageDropActive(true);
+  }, []);
+
+  const handleHtmlDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setIsPageDropActive(false);
+    }
+  }, []);
+
+  const handleHtmlDrop = useCallback(
+    async (e: React.DragEvent<HTMLDivElement>) => {
+      setIsPageDropActive(false);
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      const files = Array.from(dt.files);
+      const types = Array.from(dt.types);
+      const classification = classifyHtmlDropTransfer(files, types, (t) => dt.getData(t));
+      if (classification.kind === 'ignore') return;
+
+      e.preventDefault();
+      if (classification.kind === 'url-only') {
+        showToast(classification.message, 'warn');
+        return;
+      }
+      if (classification.kind === 'error') {
+        showToast(classification.message, 'error');
+        return;
+      }
+
+      try {
+        const file = classification.file;
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        if (classification.category === 'pdf') {
+          await handleDroppedPdfBytes(rawBytes, file.name, file.name, e.clientX, e.clientY);
+          return;
+        }
+        let imageBytes: Uint8Array = rawBytes;
+        if (classification.category === 'convert-image') {
+          if (isTauriRuntime()) {
+            imageBytes = await convertImageBytesToPngNative(rawBytes, classification.extension);
+          } else {
+            imageBytes = await blobToSupportedImageBytes(file);
+          }
+        }
+        insertImageAtDropPoint(imageBytes, e.clientX, e.clientY);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '끌어다 놓은 그림을 넣지 못했습니다.', 'error');
+      }
+    },
+    [handleDroppedPdfBytes, insertImageAtDropPoint, showToast],
+  );
+
+  // Subscribe to macOS native drag/drop events (Finder, Screenshot NSFilePromise, Browser pasteboard/URL)
+  useEffect(() => {
+    let unlistenDrag: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
+    subscribeNativeDragState(handleNativeDragState).then((fn) => {
+      unlistenDrag = fn;
+    });
+    subscribeNativeDropPayload((p) => {
+      void handleNativeDrop(p);
+    }).then((fn) => {
+      unlistenDrop = fn;
+    });
+    return () => {
+      unlistenDrag?.();
+      unlistenDrop?.();
+    };
+  }, [handleNativeDragState, handleNativeDrop]);
 
   // Listen for macOS Finder "Open with" / double-click file events
   useEffect(() => {
@@ -703,7 +898,7 @@ export function App() {
             className="tool-btn"
             disabled={!eng}
             onClick={() => handleSelectTool('image')}
-            title="PNG/JPG 그림 넣기 (또는 ⌘V 붙여넣기)"
+            title="PNG/JPG 그림 넣기 (또는 페이지로 끌어다 놓기 · ⌘V 붙여넣기)"
           >
             <IconImage />
             <span>그림</span>
@@ -1053,7 +1248,11 @@ export function App() {
                 selectedAnnotIndex={selectedAnnotIndex}
                 textLines={textLines}
                 quickTextSeed={quickTextSeed}
+                isDropHighlighted={isPageDropActive}
                 onQuickTextConsumed={() => setQuickTextSeed(null)}
+                onHtmlDragOver={handleHtmlDragOver}
+                onHtmlDragLeave={handleHtmlDragLeave}
+                onHtmlDrop={(e) => void handleHtmlDrop(e)}
                 onInlineEditingChange={setIsInlineEditing}
                 onSelectAnnot={setSelectedAnnotIndex}
                 onAddRichFreeText={(rect: RectTuple, rich: RichTextDoc) => {

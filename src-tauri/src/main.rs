@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod macos_drop;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -195,11 +197,38 @@ fn run_vision_ocr(
     run_vision_helper_bytes(&helper, &png_bytes)
 }
 
+#[tauri::command]
+fn read_dropped_file(path: String) -> Result<macos_drop::DroppedFilePayload, String> {
+    macos_drop::read_authorized_dropped_file(&path)
+}
+
+#[tauri::command]
+fn convert_image_bytes_to_png(
+    bytes_base64: String,
+    extension: String,
+) -> Result<String, String> {
+    let raw = decode_base64(&bytes_base64)?;
+    let png = macos_drop::convert_bytes_to_png_macos(&raw, &extension)?;
+    Ok(macos_drop::encode_base64(&png))
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                let _ = window.with_webview(move |wv| {
+                    macos_drop::native::install_on_webview(handle, wv.inner());
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             read_binary_file,
+            read_dropped_file,
+            convert_image_bytes_to_png,
             write_pdf_safe,
             run_vision_ocr
         ])
