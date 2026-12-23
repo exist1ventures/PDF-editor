@@ -1,9 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use tauri::ipc::Response;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OcrLine {
+    text: String,
+    bbox: [f64; 4],
+    confidence: f64,
+}
 
 fn normalize_for_compare(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
@@ -105,6 +115,56 @@ fn write_pdf_bytes_atomic(
     Ok(target.to_string_lossy().into_owned())
 }
 
+fn resolve_ocr_helper(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let bundled = res_dir.join("resources").join("vision-ocr");
+        if bundled.is_file() {
+            return Ok(bundled);
+        }
+        let flat = res_dir.join("vision-ocr");
+        if flat.is_file() {
+            return Ok(flat);
+        }
+    }
+    let dev_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join("vision-ocr");
+    if dev_bin.is_file() {
+        return Ok(dev_bin);
+    }
+    Err("오프라인 Vision OCR 도우미를 찾지 못했습니다.".into())
+}
+
+fn run_vision_helper_bytes(helper_path: &Path, png_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
+    if png_bytes.is_empty() {
+        return Err("OCR 입력 이미지가 비어 있습니다.".into());
+    }
+    let mut child = Command::new(helper_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Vision OCR 실행 실패: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(png_bytes)
+            .map_err(|e| format!("Vision OCR 입력 전달 실패: {e}"))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Vision OCR 대기 실패: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Vision OCR 오류: {}", stderr.trim()));
+    }
+
+    serde_json::from_slice::<Vec<OcrLine>>(&output.stdout)
+        .map_err(|e| format!("Vision OCR 결과 파싱 실패: {e}"))
+}
+
 #[tauri::command]
 fn read_binary_file(path: String) -> Result<Response, String> {
     let p = PathBuf::from(&path);
@@ -125,10 +185,24 @@ fn write_pdf_safe(
     write_pdf_bytes_atomic(&target_path, source_path.as_deref(), &bytes)
 }
 
+#[tauri::command]
+fn run_vision_ocr(
+    app: tauri::AppHandle,
+    image_png_base64: String,
+) -> Result<Vec<OcrLine>, String> {
+    let png_bytes = decode_base64(&image_png_base64)?;
+    let helper = resolve_ocr_helper(&app)?;
+    run_vision_helper_bytes(&helper, &png_bytes)
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![read_binary_file, write_pdf_safe])
+        .invoke_handler(tauri::generate_handler![
+            read_binary_file,
+            write_pdf_safe,
+            run_vision_ocr
+        ])
         .build(tauri::generate_context!())
         .expect("failed to build PDF 편집 Tauri application");
 
@@ -195,5 +269,13 @@ mod tests {
         assert_eq!(fs::read(&orig).unwrap(), b"%PDF-1.7 original");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vision_helper_binary_exists_after_build() {
+        let dev_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("vision-ocr");
+        assert!(dev_bin.is_file(), "vision-ocr helper should be compiled by build.rs");
     }
 }
