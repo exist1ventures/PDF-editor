@@ -209,11 +209,19 @@ export function replaceTextLine(
 
     const newStream = engine.doc.addStream(streamStr, engine.doc.newDictionary());
     const oldContents = pageObj.get('Contents');
-    if (oldContents && oldContents.isArray()) {
-      oldContents.push(newStream);
-    } else if (oldContents && !oldContents.isNull()) {
+    if (oldContents && !oldContents.isNull()) {
+      const qOpen = engine.doc.addStream('q\n', engine.doc.newDictionary());
+      const qClose = engine.doc.addStream('\nQ\n', engine.doc.newDictionary());
       const arr = engine.doc.newArray();
-      arr.push(oldContents);
+      arr.push(qOpen);
+      if (oldContents.isArray()) {
+        for (let i = 0; i < oldContents.length; i += 1) {
+          arr.push(oldContents.get(i));
+        }
+      } else {
+        arr.push(oldContents);
+      }
+      arr.push(qClose);
       arr.push(newStream);
       pageObj.put('Contents', arr);
     } else {
