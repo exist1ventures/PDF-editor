@@ -122,6 +122,7 @@ pub fn classify_extension(ext: &str) -> Result<DroppedFileKind, String> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn unsupported_image_conversion_error() -> String {
     "이 운영체제에서는 HEIC 등 특수 이미지 자동 변환을 지원하지 않습니다. PNG 또는 JPG로 변환한 뒤 넣어 주세요.".into()
 }

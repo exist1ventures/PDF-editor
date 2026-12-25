@@ -66,6 +66,7 @@ where
     None
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn unsupported_vision_ocr_error() -> String {
     "Vision OCR은 macOS 전용입니다. Windows에서는 내장 오프라인 OCR을 사용해 주세요.".into()
 }

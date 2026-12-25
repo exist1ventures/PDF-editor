@@ -664,7 +664,11 @@ export function App() {
           }
         });
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) {
+          showToast(err instanceof Error ? err.message : '파일 열기 리스너 초기화 실패', 'warn');
+        }
+      });
     return () => {
       cancelled = true;
       cleanup?.();
