@@ -104,6 +104,8 @@ describe('Phase 4: Offline guarantee (0 internet), Tauri config, README license,
         'http://www.w3.org',
         'https://react.dev',
         'https://reactjs.org',
+        // Unused tesseract.js default option fallback string; overridden with local /ocr/* paths and blocked by CSP
+        'https://cdn.jsdelivr.net',
       ]);
       const unexpected = urls.filter((u) => !allowedVendorStrings.has(u));
       expect(unexpected, `Unexpected external URLs in ${file}: ${unexpected.join(', ')}`).toEqual([]);

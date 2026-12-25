@@ -1,4 +1,4 @@
-import { createWorker, OEM, type Worker, type WorkerOptions } from 'tesseract.js';
+import Tesseract, { type Worker, type WorkerOptions } from 'tesseract.js';
 import type { OcrLine } from './ocr';
 
 export interface TesseractBboxLike {
@@ -107,7 +107,7 @@ async function getSharedBrowserWorker(): Promise<Worker> {
   }
   if (!sharedWorkerPromise) {
     const opts = buildBrowserOfflineOcrOptions(window.location.origin);
-    sharedWorkerPromise = createWorker(['kor', 'eng'], OEM.LSTM_ONLY, opts).catch((err) => {
+    sharedWorkerPromise = Tesseract.createWorker(['kor', 'eng'], Tesseract.OEM.LSTM_ONLY, opts).catch((err) => {
       sharedWorkerPromise = null;
       throw err;
     });
@@ -134,7 +134,7 @@ export async function runOfflineTesseractOcr(
   const { width, height } = parsePngDimensions(pngBytes);
 
   if (overrideOptions) {
-    const worker = await createWorker(['kor', 'eng'], OEM.LSTM_ONLY, {
+    const worker = await Tesseract.createWorker(['kor', 'eng'], Tesseract.OEM.LSTM_ONLY, {
       gzip: true,
       cacheMethod: 'none',
       ...overrideOptions,

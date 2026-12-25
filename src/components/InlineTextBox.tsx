@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getPlatformLabels } from '../platform/os';
 import { hexToRgb, rgbToHex, type RectTuple, type RgbColor } from '../core/pdfEngine';
 import {
   applyStyleToRange,
@@ -163,6 +164,7 @@ export function InlineTextBox({
   onCommit,
   onCancelOrDelete,
 }: InlineTextBoxProps) {
+  const platformLabels = useMemo(() => getPlatformLabels(), []);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<HTMLDivElement | null>(null);
   const committedRef = useRef(false);
@@ -399,7 +401,7 @@ export function InlineTextBox({
           <button
             type="button"
             className={`format-btn${activeToolbarStyle.bold ? ' active' : ''}`}
-            title="굵게 (⌘B)"
+            title={`굵게 (${platformLabels.boldShortcut})`}
             aria-pressed={Boolean(activeToolbarStyle.bold)}
             onClick={() => handleToggleFlag('bold')}
           >
@@ -408,7 +410,7 @@ export function InlineTextBox({
           <button
             type="button"
             className={`format-btn${activeToolbarStyle.italic ? ' active' : ''}`}
-            title="기울임 (⌘I)"
+            title={`기울임 (${platformLabels.italicShortcut})`}
             aria-pressed={Boolean(activeToolbarStyle.italic)}
             onClick={() => handleToggleFlag('italic')}
           >
@@ -417,7 +419,7 @@ export function InlineTextBox({
           <button
             type="button"
             className={`format-btn${activeToolbarStyle.underline ? ' active' : ''}`}
-            title="밑줄 (⌘U)"
+            title={`밑줄 (${platformLabels.underlineShortcut})`}
             aria-pressed={Boolean(activeToolbarStyle.underline)}
             onClick={() => handleToggleFlag('underline')}
           >
@@ -426,7 +428,7 @@ export function InlineTextBox({
           <button
             type="button"
             className={`format-btn${activeToolbarStyle.strike ? ' active' : ''}`}
-            title="취소선 (⌘⇧X)"
+            title={`취소선 (${platformLabels.strikeShortcut})`}
             aria-pressed={Boolean(activeToolbarStyle.strike)}
             onClick={() => handleToggleFlag('strike')}
           >

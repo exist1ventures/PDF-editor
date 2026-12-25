@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   classifyHtmlDropTransfer,
   clientPointToPageDropPoint,
@@ -40,15 +40,17 @@ import {
   pickAndOpenPdf,
   pickImageFile,
   readDroppedFile,
-  runOfflineVisionOcr,
+  runOfflineOcr,
   savePdfAsDialog,
   subscribeFileOpenEvent,
   subscribeNativeDragState,
   subscribeNativeDropPayload,
+  takePendingOpenPdf,
   type BundledFontSet,
   type NativeDragStatePayload,
   type NativeDropPayload,
 } from './platform/tauriBridge';
+import { getPlatformLabels, isMacPlatform } from './platform/os';
 import {
   IconArrow,
   IconEditText,
@@ -256,23 +258,19 @@ export function App() {
     [currentPage, rebuildThumbnails, syncHistoryFlags, syncPageView],
   );
 
+  const platformLabels = useMemo(() => getPlatformLabels(), []);
+
   const runPageOcr = useCallback(
     async (pageIdx: number, isAutomatic: boolean) => {
       const eng = engineRef.current;
       if (!eng || ocrBusy) return;
-      if (!isTauriRuntime()) {
-        if (!isAutomatic) {
-          showToast('오프라인 Vision OCR은 macOS 데스크톱 앱에서 실행됩니다.', 'warn');
-        }
-        return;
-      }
 
       const sessionKey = `${docSessionRef.current}:${pageIdx}`;
       ocrAttemptedRef.current.add(sessionKey);
       setOcrBusy(true);
       try {
         const png = eng.renderPagePng(pageIdx, 2.0);
-        const ocrLines = await runOfflineVisionOcr(png);
+        const ocrLines = await runOfflineOcr(png);
         if (ocrLines.length === 0) {
           if (!isAutomatic) {
             showToast('인식된 글자가 없습니다. 이미지 해상도를 확인해 주세요.', 'warn');
@@ -296,7 +294,7 @@ export function App() {
     [commitChange, ocrBusy, showToast],
   );
 
-  // Automatic offline Vision OCR when viewing a scanned (image-only) page
+  // Automatic offline OCR when viewing a scanned (image-only) page
   useEffect(() => {
     if (!engineRef.current || !isCurrentScanned || ocrBusy) return;
     if (!isTauriRuntime()) return;
@@ -334,7 +332,7 @@ export function App() {
   }, [currentPage, zoom]);
 
   const loadDocumentBytes = useCallback(
-    async (bytes: Uint8Array, path: string, name: string) => {
+    async (bytes: Uint8Array, path: string | null, name: string) => {
       try {
         const fonts = await ensureFontsLoaded();
         const nextEng = PdfEditorEngine.open(bytes, fonts.regular, fonts.extra);
@@ -344,7 +342,7 @@ export function App() {
         docSessionRef.current += 1;
         ocrAttemptedRef.current.clear();
         setLastOcrLines(null);
-        setSourcePath(path);
+        setSourcePath(path && path.trim() ? path : null);
         setFileName(name);
         setSelectedPages(new Set());
         stageScrollRef.current?.scrollTo(0, 0);
@@ -375,13 +373,13 @@ export function App() {
     if (!eng) return;
     try {
       const bytes = eng.exportBytes();
-      const savedPath = await savePdfAsDialog(bytes, sourcePath);
+      const savedPath = await savePdfAsDialog(bytes, sourcePath, undefined, '다른 이름으로 저장', fileName);
       if (!savedPath) return;
-      showToast(`저장 완료: ${savedPath.split('/').pop()}`);
+      showToast(`저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '저장에 실패했습니다.', 'error');
     }
-  }, [showToast, sourcePath]);
+  }, [fileName, showToast, sourcePath]);
 
   const handleUndo = useCallback(async () => {
     const hist = historyRef.current;
@@ -479,7 +477,7 @@ export function App() {
   );
 
   const handleDroppedPdfBytes = useCallback(
-    async (pdfBytes: Uint8Array, pdfName: string, pdfPath: string, clientX: number, clientY: number) => {
+    async (pdfBytes: Uint8Array, pdfName: string, pdfPath: string | null, clientX: number, clientY: number) => {
       const eng = engineRef.current;
       if (!eng) {
         await loadDocumentBytes(pdfBytes, pdfPath, pdfName);
@@ -548,7 +546,7 @@ export function App() {
     [handleDroppedPdfBytes, insertImageAtDropPoint, showToast],
   );
 
-  const handleHtmlDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+  const handleHtmlDragOver = useCallback((e: React.DragEvent<HTMLElement>) => {
     const dt = e.dataTransfer;
     if (!dt) return;
     const types = Array.from(dt.types);
@@ -562,14 +560,14 @@ export function App() {
     setIsPageDropActive(true);
   }, []);
 
-  const handleHtmlDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+  const handleHtmlDragLeave = useCallback((e: React.DragEvent<HTMLElement>) => {
     if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
       setIsPageDropActive(false);
     }
   }, []);
 
   const handleHtmlDrop = useCallback(
-    async (e: React.DragEvent<HTMLDivElement>) => {
+    async (e: React.DragEvent<HTMLElement>) => {
       setIsPageDropActive(false);
       const dt = e.dataTransfer;
       if (!dt) return;
@@ -592,15 +590,23 @@ export function App() {
         const file = classification.file;
         const rawBytes = new Uint8Array(await file.arrayBuffer());
         if (classification.category === 'pdf') {
-          await handleDroppedPdfBytes(rawBytes, file.name, file.name, e.clientX, e.clientY);
+          // HTML5 drop provides only file.name without directory path: pass null sourcePath
+          // so overwrite guard blocks saving under the same basename in any folder.
+          await handleDroppedPdfBytes(rawBytes, file.name, null, e.clientX, e.clientY);
           return;
         }
         let imageBytes: Uint8Array = rawBytes;
         if (classification.category === 'convert-image') {
-          if (isTauriRuntime()) {
+          if (isTauriRuntime() && isMacPlatform()) {
             imageBytes = await convertImageBytesToPngNative(rawBytes, classification.extension);
           } else {
-            imageBytes = await blobToSupportedImageBytes(file);
+            try {
+              imageBytes = await blobToSupportedImageBytes(file);
+            } catch {
+              throw new Error(
+                'HEIC 등 이 이미지 형식은 Windows에서 바로 넣을 수 없습니다. PNG 또는 JPG로 변환한 뒤 넣어 주세요.',
+              );
+            }
           }
         }
         insertImageAtDropPoint(imageBytes, e.clientX, e.clientY);
@@ -629,20 +635,40 @@ export function App() {
     };
   }, [handleNativeDragState, handleNativeDrop]);
 
-  // Listen for macOS Finder "Open with" / double-click file events
+  // Listen for OS file-open events (macOS Finder "Open with" & Windows args_os pending launch path)
   useEffect(() => {
     let cleanup: (() => void) | undefined;
-    subscribeFileOpenEvent(async (filePath) => {
+    let cancelled = false;
+    const openPath = async (filePath: string) => {
       try {
         const opened = await openPdfByPath(filePath);
-        await loadDocumentBytes(opened.bytes, opened.path, opened.name);
+        if (!cancelled) {
+          await loadDocumentBytes(opened.bytes, opened.path, opened.name);
+        }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '파일 열기 실패', 'error');
+        if (!cancelled) {
+          showToast(err instanceof Error ? err.message : '파일 열기 실패', 'error');
+        }
       }
-    }).then((fn) => {
-      cleanup = fn;
-    });
-    return () => cleanup?.();
+    };
+    subscribeFileOpenEvent(openPath)
+      .then((fn) => {
+        if (cancelled) {
+          fn();
+          return;
+        }
+        cleanup = fn;
+        return takePendingOpenPdf().then((pendingPath) => {
+          if (pendingPath && !cancelled) {
+            return openPath(pendingPath);
+          }
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
   }, [loadDocumentBytes, showToast]);
 
   // Global clipboard paste handler (Cmd+V image -> Stamp; inside text box -> normal text paste)
@@ -872,7 +898,12 @@ export function App() {
     <div className="app-shell">
       <header className="toolbar">
         <div className="toolbar-group">
-          <button type="button" className="tool-btn outline" onClick={handleOpen} title="열기 (⌘O)">
+          <button
+            type="button"
+            className="tool-btn outline"
+            onClick={handleOpen}
+            title={`열기 (${platformLabels.openShortcut})`}
+          >
             <IconOpen />
             <span>열기</span>
           </button>
@@ -881,7 +912,7 @@ export function App() {
             className="tool-btn primary"
             onClick={handleSaveAs}
             disabled={!eng}
-            title="다른 이름으로 저장 (⌘⇧S)"
+            title={`다른 이름으로 저장 (${platformLabels.saveAsShortcut})`}
           >
             <IconSave />
             <span>다른 이름으로 저장</span>
@@ -944,7 +975,7 @@ export function App() {
             className="tool-btn"
             disabled={!eng}
             onClick={() => handleSelectTool('image')}
-            title="PNG/JPG 그림 넣기 (또는 페이지로 끌어다 놓기 · ⌘V 붙여넣기)"
+            title={`PNG/JPG 그림 넣기 (또는 페이지로 끌어다 놓기 · ${platformLabels.pasteShortcut} 붙여넣기)`}
           >
             <IconImage />
             <span>그림</span>
@@ -990,7 +1021,7 @@ export function App() {
             className="tool-btn icon-only"
             disabled={!canUndo}
             onClick={handleUndo}
-            title="실행 취소 (⌘Z)"
+            title={`실행 취소 (${platformLabels.undoShortcut})`}
             aria-label="실행 취소"
           >
             <IconUndo />
@@ -1000,7 +1031,7 @@ export function App() {
             className="tool-btn icon-only"
             disabled={!canRedo}
             onClick={handleRedo}
-            title="다시 실행 (⌘⇧Z)"
+            title={`다시 실행 (${platformLabels.redoShortcut})`}
             aria-label="다시 실행"
           >
             <IconRedo />
@@ -1133,17 +1164,19 @@ export function App() {
       )}
 
       {!eng ? (
-        <main className="empty-state">
+        <main
+          className="empty-state"
+          onDragOver={handleHtmlDragOver}
+          onDragLeave={handleHtmlDragLeave}
+          onDrop={(e) => void handleHtmlDrop(e)}
+        >
           <div className="empty-card">
             <h1 className="empty-title">PDF 편집</h1>
-            <p className="empty-desc">
-              PDF를 열어 클릭한 자리에 바로 글자를 쓰고, 스크린샷을 ⌘V로 붙이고,
-              스캔 페이지 자동 OCR과 페이지 정리를 모두 맥 안에서 오프라인으로 처리합니다.
-            </p>
+            <p className="empty-desc">{platformLabels.emptyDesc}</p>
             <div className="empty-actions">
               <button type="button" className="tool-btn primary" onClick={handleOpen}>
                 <IconOpen />
-                <span>PDF 파일 열기 (⌘O)</span>
+                <span>PDF 파일 열기 ({platformLabels.openShortcut})</span>
               </button>
               <button
                 type="button"
@@ -1154,7 +1187,7 @@ export function App() {
               </button>
             </div>
             <div className="empty-meta">
-              인터넷 0 · 원본 덮어쓰기 금지 · 기본 저장 {'<원본>-편집.pdf'} · 오프라인 Vision OCR
+              인터넷 0 · 원본 덮어쓰기 금지 · 기본 저장 {'<원본>-편집.pdf'} · {platformLabels.ocrEngineLabel}
             </div>
           </div>
         </main>
@@ -1223,6 +1256,7 @@ export function App() {
                   sourcePath,
                   suggested,
                   '선택한 페이지를 새 파일로 저장',
+                  fileName,
                 );
                 if (saved) {
                   showToast(`${indices.length}쪽을 새 파일로 저장했습니다.`);
@@ -1236,7 +1270,7 @@ export function App() {
           <main className="stage-wrap">
             {ocrBusy && (
               <div className="ocr-status-bar" role="status">
-                <span>스캔 페이지 감지 · macOS 오프라인 글자 인식(OCR) 실행 중…</span>
+                <span>{platformLabels.ocrRunningMessage}</span>
               </div>
             )}
 

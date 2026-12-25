@@ -1,4 +1,5 @@
 import { TEXT_EDIT_LIMITATIONS } from '../core/limits';
+import { getPlatformLabels } from '../platform/os';
 
 interface LimitsModalProps {
   mode: 'first-use' | 'help';
@@ -6,6 +7,7 @@ interface LimitsModalProps {
 }
 
 export function LimitsModal({ mode, onClose }: LimitsModalProps) {
+  const labels = getPlatformLabels();
   return (
     <div
       className="modal-backdrop"
@@ -23,7 +25,7 @@ export function LimitsModal({ mode, onClose }: LimitsModalProps) {
         <p className="modal-sub">
           {mode === 'first-use'
             ? '원래 PDF 글자를 고치기 전에 아래 4가지 특성을 확인해 주세요.'
-            : '완전 오프라인 맥 PDF 편집 앱입니다. 저장 시 원본은 유지되며 다른 이름으로 저장됩니다.'}
+            : labels.helpSubtitle}
         </p>
 
         <ul className="limits-list">
@@ -39,7 +41,7 @@ export function LimitsModal({ mode, onClose }: LimitsModalProps) {
 
         {mode === 'help' && (
           <p className="modal-sub" style={{ marginBottom: 16 }}>
-            단축키: 열기 ⌘O · 저장 ⌘⇧S · 실행 취소 ⌘Z · 다시 실행 ⌘⇧Z · 그림 붙여넣기 ⌘V · 글자 서식 ⌘B/I/U, ⌘⇧X(취소선) · 삭제 Delete
+            단축키: 열기 {labels.openShortcut} · 저장 {labels.saveAsShortcut} · 실행 취소 {labels.undoShortcut} · 다시 실행 {labels.redoShortcut} · 그림 붙여넣기 {labels.pasteShortcut} · 글자 서식 {labels.formatShortcutSummary} · 삭제 Delete
           </p>
         )}
 

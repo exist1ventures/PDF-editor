@@ -3,7 +3,13 @@ import { listen } from '@tauri-apps/api/event';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type { OcrLine } from '../core/ocr';
 import type { ExtraFontBytes } from '../core/pdfEngine';
-import { assertNotOriginalPath, defaultEditedFilePath } from '../core/saveGuard';
+import {
+  assertNotOriginalPath,
+  defaultEditedFileName,
+  defaultEditedFilePath,
+} from '../core/saveGuard';
+import { runOfflineTesseractOcr } from '../core/tesseractOcr';
+import { isMacPlatform } from './os';
 
 export interface OpenedFile {
   path: string;
@@ -116,9 +122,15 @@ export async function savePdfAsDialog(
   sourcePath: string | null,
   suggestedPath?: string,
   title = '다른 이름으로 저장',
+  sourceFileName?: string | null,
 ): Promise<string | null> {
   const defaultPath =
-    suggestedPath ?? (sourcePath ? defaultEditedFilePath(sourcePath) : '문서-편집.pdf');
+    suggestedPath ??
+    (sourcePath
+      ? defaultEditedFilePath(sourcePath)
+      : sourceFileName
+        ? defaultEditedFileName(sourceFileName)
+        : '문서-편집.pdf');
 
   if (isTauriRuntime()) {
     const targetPath = await save({
@@ -128,11 +140,12 @@ export async function savePdfAsDialog(
     });
     if (!targetPath) return null;
 
-    assertNotOriginalPath(sourcePath, targetPath);
+    assertNotOriginalPath(sourcePath, targetPath, sourceFileName);
 
     await invoke<string>('write_pdf_safe', {
       targetPath,
       sourcePath,
+      sourceName: sourceFileName ?? null,
       bytesBase64: uint8ToBase64(bytes),
     });
     return targetPath;
@@ -177,6 +190,19 @@ export async function runOfflineVisionOcr(pagePngBytes: Uint8Array): Promise<Ocr
   return invoke<OcrLine[]>('run_vision_ocr', {
     imagePngBase64: uint8ToBase64(pagePngBytes),
   });
+}
+
+export async function runOfflineOcr(pagePngBytes: Uint8Array): Promise<OcrLine[]> {
+  if (isTauriRuntime() && isMacPlatform()) {
+    return runOfflineVisionOcr(pagePngBytes);
+  }
+  return runOfflineTesseractOcr(pagePngBytes);
+}
+
+export async function takePendingOpenPdf(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const result = await invoke<string | null>('take_pending_open_pdf');
+  return typeof result === 'string' && result.trim().length > 0 ? result : null;
 }
 
 export async function readDroppedFile(filePath: string): Promise<DroppedFileResult> {

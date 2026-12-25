@@ -70,7 +70,9 @@ describe('Phase 6 (v2): Clipboard image paste & offline macOS Vision OCR', () =>
     doc.destroy();
   });
 
-  it('runs offline macOS Vision OCR on a synthetic Korean+English scanned PDF and embeds an invisible searchable text layer', () => {
+  it.skipIf(process.platform !== 'darwin')(
+    'runs offline macOS Vision OCR on a synthetic Korean+English scanned PDF and embeds an invisible searchable text layer',
+    () => {
     const scanPdf = createSyntheticKoreanScanPdf(fontBytes);
     const engine = PdfEditorEngine.open(scanPdf, fontBytes);
 
