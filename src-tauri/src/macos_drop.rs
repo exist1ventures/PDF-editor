@@ -2,12 +2,15 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 pub const MAX_DROPPED_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB
 
+#[cfg(target_os = "macos")]
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +122,11 @@ pub fn classify_extension(ext: &str) -> Result<DroppedFileKind, String> {
     }
 }
 
+pub fn unsupported_image_conversion_error() -> String {
+    "이 운영체제에서는 HEIC 등 특수 이미지 자동 변환을 지원하지 않습니다. PNG 또는 JPG로 변환한 뒤 넣어 주세요.".into()
+}
+
+#[cfg(target_os = "macos")]
 pub fn convert_file_to_png_macos(src_path: &Path) -> Result<Vec<u8>, String> {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_out = std::env::temp_dir().join(format!(
@@ -150,6 +158,11 @@ pub fn convert_file_to_png_macos(src_path: &Path) -> Result<Vec<u8>, String> {
     Ok(png_bytes)
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn convert_file_to_png_macos(_src_path: &Path) -> Result<Vec<u8>, String> {
+    Err(unsupported_image_conversion_error())
+}
+
 pub fn convert_bytes_to_png_macos(raw: &[u8], ext: &str) -> Result<Vec<u8>, String> {
     if raw.is_empty() {
         return Err("이미지 데이터가 비어 있습니다.".into());
@@ -172,15 +185,23 @@ pub fn convert_bytes_to_png_macos(raw: &[u8], ext: &str) -> Result<Vec<u8>, Stri
         return Ok(raw.to_vec());
     }
 
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_in = std::env::temp_dir().join(format!(
-        "pdf-editor-in-{}-{seq}.{clean_ext}",
-        std::process::id()
-    ));
-    fs::write(&tmp_in, raw).map_err(|e| format!("임시 이미지 기록 실패: {e}"))?;
-    let res = convert_file_to_png_macos(&tmp_in);
-    let _ = fs::remove_file(&tmp_in);
-    res
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(unsupported_image_conversion_error())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_in = std::env::temp_dir().join(format!(
+            "pdf-editor-in-{}-{seq}.{clean_ext}",
+            std::process::id()
+        ));
+        fs::write(&tmp_in, raw).map_err(|e| format!("임시 이미지 기록 실패: {e}"))?;
+        let res = convert_file_to_png_macos(&tmp_in);
+        let _ = fs::remove_file(&tmp_in);
+        res
+    }
 }
 
 pub fn read_validated_dropped_path(path: &Path) -> Result<DroppedFilePayload, String> {

@@ -5,6 +5,9 @@ use std::process::Command;
 fn compile_macos_vision_helper() {
     #[cfg(target_os = "macos")]
     {
+        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+            return;
+        }
         println!("cargo:rerun-if-changed=swift/vision_ocr.swift");
         let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
         let src = manifest_dir.join("swift/vision_ocr.swift");

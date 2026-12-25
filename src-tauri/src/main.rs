@@ -3,12 +3,72 @@
 mod macos_drop;
 
 use serde::{Deserialize, Serialize};
+use std::ffi::OsStr;
 use std::fs;
+#[cfg(target_os = "macos")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use tauri::ipc::Response;
-use tauri::{Emitter, Manager};
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
+use tauri::Manager;
+
+#[derive(Default)]
+struct PendingOpenPdf(Mutex<(bool, Option<String>)>);
+
+impl PendingOpenPdf {
+    /// Returns true if frontend is already listening (caller should emit directly).
+    /// Otherwise stores the path until frontend calls `take_pending_open_pdf`.
+    fn queue_or_should_emit(&self, path: String) -> bool {
+        if let Ok(mut state) = self.0.lock() {
+            if state.0 {
+                return true;
+            }
+            state.1 = Some(path);
+        }
+        false
+    }
+
+    fn take_and_mark_ready(&self) -> Option<String> {
+        if let Ok(mut state) = self.0.lock() {
+            state.0 = true;
+            return state.1.take();
+        }
+        None
+    }
+}
+
+fn extract_pdf_path_from_args<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    for arg in args.into_iter().skip(1) {
+        let os = arg.as_ref();
+        if let Some(s) = os.to_str() {
+            if s.starts_with('-') {
+                continue;
+            }
+        }
+        let path = Path::new(os);
+        let is_pdf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("pdf"))
+            .unwrap_or(false);
+        if is_pdf && path.is_file() {
+            return Some(path.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn unsupported_vision_ocr_error() -> String {
+    "Vision OCR은 macOS 전용입니다. Windows에서는 내장 오프라인 OCR을 사용해 주세요.".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct OcrLine {
@@ -76,21 +136,30 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 fn write_pdf_bytes_atomic(
     target_path: &str,
     source_path: Option<&str>,
+    source_name: Option<&str>,
     bytes: &[u8],
 ) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("저장할 PDF 데이터가 비어 있습니다.".into());
     }
     let target = PathBuf::from(target_path);
-    if let Some(src) = source_path {
-        let src_trimmed = src.trim();
-        if !src_trimmed.is_empty() {
-            let norm_target = normalize_for_compare(&target);
-            let norm_src = normalize_for_compare(Path::new(src_trimmed));
-            if norm_target == norm_src {
-                return Err(
-                    "원본 PDF 파일에는 덮어쓸 수 없습니다. 다른 이름으로 저장해 주세요.".into(),
-                );
+    let src_trimmed = source_path.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(src) = src_trimmed {
+        let norm_target = normalize_for_compare(&target);
+        let norm_src = normalize_for_compare(Path::new(src));
+        if norm_target == norm_src {
+            return Err(
+                "원본 PDF 파일에는 덮어쓸 수 없습니다. 다른 이름으로 저장해 주세요.".into(),
+            );
+        }
+    } else if let Some(name) = source_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_base = target.file_name().and_then(|n| n.to_str());
+        let src_base = Path::new(name).file_name().and_then(|n| n.to_str());
+        if let (Some(tb), Some(sb)) = (target_base, src_base) {
+            if tb.to_lowercase() == sb.to_lowercase() {
+                return Err(format!(
+                    "원본 PDF 위치를 알 수 없어 같은 이름({sb})으로 덮어쓸 수 없습니다. 다른 이름으로 저장해 주세요."
+                ));
             }
         }
     }
@@ -117,6 +186,7 @@ fn write_pdf_bytes_atomic(
     Ok(target.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "macos")]
 fn resolve_ocr_helper(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(res_dir) = app.path().resource_dir() {
         let bundled = res_dir.join("resources").join("vision-ocr");
@@ -137,6 +207,7 @@ fn resolve_ocr_helper(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Err("오프라인 Vision OCR 도우미를 찾지 못했습니다.".into())
 }
 
+#[cfg(target_os = "macos")]
 fn run_vision_helper_bytes(helper_path: &Path, png_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
     if png_bytes.is_empty() {
         return Err("OCR 입력 이미지가 비어 있습니다.".into());
@@ -181,10 +252,21 @@ fn read_binary_file(path: String) -> Result<Response, String> {
 fn write_pdf_safe(
     target_path: String,
     source_path: Option<String>,
+    source_name: Option<String>,
     bytes_base64: String,
 ) -> Result<String, String> {
     let bytes = decode_base64(&bytes_base64)?;
-    write_pdf_bytes_atomic(&target_path, source_path.as_deref(), &bytes)
+    write_pdf_bytes_atomic(
+        &target_path,
+        source_path.as_deref(),
+        source_name.as_deref(),
+        &bytes,
+    )
+}
+
+#[tauri::command]
+fn take_pending_open_pdf(state: tauri::State<'_, PendingOpenPdf>) -> Option<String> {
+    state.take_and_mark_ready()
 }
 
 #[tauri::command]
@@ -192,9 +274,17 @@ fn run_vision_ocr(
     app: tauri::AppHandle,
     image_png_base64: String,
 ) -> Result<Vec<OcrLine>, String> {
-    let png_bytes = decode_base64(&image_png_base64)?;
-    let helper = resolve_ocr_helper(&app)?;
-    run_vision_helper_bytes(&helper, &png_bytes)
+    #[cfg(target_os = "macos")]
+    {
+        let png_bytes = decode_base64(&image_png_base64)?;
+        let helper = resolve_ocr_helper(&app)?;
+        run_vision_helper_bytes(&helper, &png_bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, image_png_base64);
+        Err(unsupported_vision_ocr_error())
+    }
 }
 
 #[tauri::command]
@@ -215,7 +305,11 @@ fn convert_image_bytes_to_png(
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(PendingOpenPdf::default())
         .setup(|app| {
+            if let Some(pdf_path) = extract_pdf_path_from_args(std::env::args_os()) {
+                let _ = app.state::<PendingOpenPdf>().queue_or_should_emit(pdf_path);
+            }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
@@ -230,6 +324,7 @@ fn main() {
             read_dropped_file,
             convert_image_bytes_to_png,
             write_pdf_safe,
+            take_pending_open_pdf,
             run_vision_ocr
         ])
         .build(tauri::generate_context!())
@@ -246,10 +341,13 @@ fn main() {
                         .map(|e| e.eq_ignore_ascii_case("pdf"))
                         .unwrap_or(false)
                     {
-                        let _ = app_handle.emit(
-                            "open-pdf-path",
-                            path.to_string_lossy().into_owned(),
-                        );
+                        let path_str = path.to_string_lossy().into_owned();
+                        if app_handle
+                            .state::<PendingOpenPdf>()
+                            .queue_or_should_emit(path_str.clone())
+                        {
+                            let _ = app_handle.emit("open-pdf-path", path_str);
+                        }
                         break;
                     }
                 }
@@ -280,6 +378,7 @@ mod tests {
         let err = write_pdf_bytes_atomic(
             orig.to_str().unwrap(),
             Some(orig.to_str().unwrap()),
+            None,
             b"%PDF-1.7 edited",
         )
         .unwrap_err();
@@ -290,6 +389,7 @@ mod tests {
         let saved = write_pdf_bytes_atomic(
             copy.to_str().unwrap(),
             Some(orig.to_str().unwrap()),
+            None,
             b"%PDF-1.7 edited",
         )
         .unwrap();
@@ -300,6 +400,76 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn refuses_same_basename_when_original_path_is_unknown() {
+        let dir =
+            std::env::temp_dir().join(format!("pdf-editor-rust-unknown-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let same_name = dir.join("계약서.PDF");
+        let err = write_pdf_bytes_atomic(
+            same_name.to_str().unwrap(),
+            None,
+            Some("계약서.pdf"),
+            b"%PDF-1.7 edited",
+        )
+        .unwrap_err();
+        assert!(err.contains("원본 PDF"));
+        assert!(!same_name.exists());
+
+        let edited = dir.join("계약서-편집.pdf");
+        let saved = write_pdf_bytes_atomic(
+            edited.to_str().unwrap(),
+            None,
+            Some("계약서.pdf"),
+            b"%PDF-1.7 edited",
+        )
+        .unwrap();
+        assert!(saved.ends_with("계약서-편집.pdf"));
+        assert_eq!(fs::read(&edited).unwrap(), b"%PDF-1.7 edited");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extracts_existing_pdf_from_os_args_and_queues_until_frontend_ready() {
+        let dir = std::env::temp_dir().join(format!("pdf-editor-rust-args-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let pdf_path = dir.join("한글 문서.pdf");
+        let txt_path = dir.join("notes.txt");
+        fs::write(&pdf_path, b"%PDF-1.7").unwrap();
+        fs::write(&txt_path, b"hello").unwrap();
+
+        let args = vec![
+            std::ffi::OsString::from("C:\\Program Files\\PDF 편집\\pdf-editor.exe"),
+            std::ffi::OsString::from("--flag"),
+            txt_path.as_os_str().to_os_string(),
+            pdf_path.as_os_str().to_os_string(),
+        ];
+        let found = extract_pdf_path_from_args(args);
+        assert_eq!(found.as_deref(), Some(pdf_path.to_str().unwrap()));
+
+        let state = PendingOpenPdf::default();
+        assert!(!state.queue_or_should_emit(pdf_path.to_string_lossy().into_owned()));
+        assert_eq!(
+            state.take_and_mark_ready().as_deref(),
+            Some(pdf_path.to_str().unwrap())
+        );
+        assert_eq!(state.take_and_mark_ready(), None);
+        assert!(state.queue_or_should_emit(pdf_path.to_string_lossy().into_owned()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn non_macos_error_messages_are_clear_korean() {
+        let ocr_msg = unsupported_vision_ocr_error();
+        assert!(ocr_msg.contains("macOS"));
+        let img_msg = macos_drop::unsupported_image_conversion_error();
+        assert!(img_msg.contains("PNG"));
+        assert!(img_msg.contains("JPG"));
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn vision_helper_binary_exists_after_build() {
         let dev_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
