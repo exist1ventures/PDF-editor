@@ -34,11 +34,29 @@ export function isSamePath(a: string | null | undefined, b: string | null | unde
   return normalizePathForCompare(a) === normalizePathForCompare(b);
 }
 
-export function assertNotOriginalPath(sourcePath: string | null | undefined, targetPath: string): void {
+function baseNameLower(p: string): string {
+  const normalized = p.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = normalized.split('/').pop() || normalized;
+  return base.toLowerCase();
+}
+
+export function assertNotOriginalPath(
+  sourcePath: string | null | undefined,
+  targetPath: string,
+  sourceFileName?: string | null,
+): void {
   if (!targetPath || !targetPath.trim()) {
     throw new Error('저장할 파일 경로가 비어 있습니다.');
   }
-  if (isSamePath(sourcePath, targetPath)) {
+  const hasSourcePath = Boolean(sourcePath && sourcePath.trim());
+  if (hasSourcePath && isSamePath(sourcePath, targetPath)) {
     throw new Error('원본 PDF 파일에는 덮어쓸 수 없습니다. 다른 이름으로 저장해 주세요.');
+  }
+  if (!hasSourcePath && sourceFileName && sourceFileName.trim()) {
+    if (baseNameLower(sourceFileName) === baseNameLower(targetPath)) {
+      throw new Error(
+        `원본 PDF 위치를 알 수 없어 같은 이름(${sourceFileName.trim()})으로 덮어쓸 수 없습니다. 다른 이름으로 저장해 주세요.`,
+      );
+    }
   }
 }

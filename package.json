@@ -4,8 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "sync:ocr": "node scripts/sync-ocr-assets.mjs",
+    "pretest": "node scripts/sync-ocr-assets.mjs",
     "test": "vitest run",
+    "predev": "node scripts/sync-ocr-assets.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/sync-ocr-assets.mjs",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
@@ -22,10 +26,13 @@
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "mupdf": "^1.28.6",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
