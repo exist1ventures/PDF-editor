@@ -27,7 +27,30 @@ describe('Phase 4: Offline guarantee (0 internet), Tauri config, README license,
     expect(tauriConf.productName).toBe('PDF 편집');
     expect(tauriConf.identifier).toBe('com.exist1.pdfeditor');
     expect(tauriConf.app.security.csp).toContain("default-src 'self'");
-    expect(tauriConf.app.security.csp).not.toMatch(/https?:\/\//i);
+    expect(tauriConf.app.security.csp).toContain('http://ipc.localhost');
+    const cspWithoutWinIpc = tauriConf.app.security.csp.replace(/http:\/\/ipc\.localhost/g, '');
+    expect(cspWithoutWinIpc).not.toMatch(/https?:\/\//i);
+    expect(tauriConf.bundle?.resources ?? []).not.toContain('resources/vision-ocr');
+    expect(tauriConf.bundle?.targets).toBeUndefined();
+
+    const macConf = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.macos.conf.json'), 'utf8'),
+    );
+    expect(macConf.bundle.targets).toEqual(['app']);
+    expect(macConf.bundle.resources).toContain('resources/vision-ocr');
+    expect(macConf.bundle.icon).toContain('icons/icon.icns');
+
+    const winConf = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.windows.conf.json'), 'utf8'),
+    );
+    expect(winConf.bundle.targets).toEqual(['nsis']);
+    expect(winConf.bundle.icon).toContain('icons/icon.ico');
+    expect(winConf.bundle.resources ?? []).not.toContain('resources/vision-ocr');
+
+    const icoPath = path.join(ROOT, 'src-tauri', 'icons', 'icon.ico');
+    expect(fs.existsSync(icoPath), 'Windows icon.ico must exist').toBe(true);
+    const icoHeader = fs.readFileSync(icoPath).subarray(0, 4);
+    expect(Array.from(icoHeader)).toEqual([0, 0, 1, 0]);
 
     const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
     expect(cargoToml).not.toMatch(/tauri-plugin-http|reqwest|hyper|ureq/i);
