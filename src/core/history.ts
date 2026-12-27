@@ -46,8 +46,13 @@ export class DocumentHistory {
     this.saved = null;
   }
 
-  markSaved(): void {
-    this.saved = this.entries[this.cursor];
+  /** Take this before writing a file, so an edit made meanwhile is not taken for saved. */
+  currentEntry(): HistoryEntry {
+    return this.entries[this.cursor];
+  }
+
+  markSaved(entry = this.currentEntry()): void {
+    this.saved = entry;
   }
 
   /** `automatic` marks a change the user did not make (page OCR), which alone is not worth a save prompt. */

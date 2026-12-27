@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 export type AskRequest =
   | { kind: 'unsaved'; name: string; resolve: (answer: string | null) => void }
@@ -10,15 +10,18 @@ export function AskDialog({ ask }: { ask: AskRequest }) {
   const [password, setPassword] = useState('');
 
   // showModal focuses the first control, which would be the one that discards the work.
-  useEffect(() => {
-    ref.current?.showModal();
-    ref.current?.querySelector<HTMLElement>('[data-first]')?.focus();
+  // Closing it before it leaves the page gives the focus back to where it was.
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-first]')?.focus();
+    return () => dialog.close();
   }, []);
 
   return (
     <dialog
       ref={ref}
-      className="modal-card ask-dialog"
+      className="modal-card app-dialog ask-dialog"
       aria-labelledby="ask-title"
       onCancel={(e) => {
         e.preventDefault();

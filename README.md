@@ -36,7 +36,6 @@
 - 스캔한 페이지의 한국어와 영어를 인식해 검색하고 선택할 수 있게 만듭니다.
 - 문서에서 글자를 찾고, 골라서 복사하고, 밑줄·취소선·메모를 답니다.
 - 양식 칸을 채우고 서명을 넣습니다.
-- 가리기로 글자와 그림을 덮는 데 그치지 않고 파일에서 지웁니다.
 - 쪽 번호와 워터마크를 넣습니다.
 - 암호를 걸거나 용량을 줄여 저장합니다.
 - 그림을 PDF로 만들고, 쪽을 그림으로 저장합니다.
@@ -50,7 +49,7 @@
 - 줄을 고쳐도 문단이 자동으로 다시 정렬되지 않습니다.
 - 글자가 윤곽선으로 바뀐 PDF의 글자는 고칠 수 없습니다.
 - 암호가 걸린 PDF는 암호를 넣어야 열립니다. 그냥 저장하면 새 파일에는 암호가 없습니다.
-- 가리기는 칸에 닿은 도형과 선도 통째로 지웁니다. 보내기 전에 저장한 파일을 한 번 열어 보세요.
+- 개인정보를 파일에서 완전히 지우는 가리기는 아직 없습니다. 검은 사각형을 덮어도 아래 글자는 파일에 남습니다.
 - 윈도우의 글자 인식은 맥보다 작은 글씨에 약합니다.
 
 ## 라이선스
@@ -67,6 +66,6 @@ Download: [macOS (Apple silicon)](../../releases/latest/download/PDF-Editor-macO
 
 The installers are not signed with a paid certificate, so both systems warn you the first time. On macOS, open the app once, then go to System Settings → Privacy & Security and click Open Anyway. On Windows, click More info → Run anyway.
 
-You can add and edit text, insert images and shapes, draw, reorder, merge and split pages, and run Korean and English OCR on scans. You can also search, mark up, fill in forms, sign, redact, add page numbers and watermarks, set a password, shrink files, convert images to and from PDF, and print. The original file is never overwritten.
+You can add and edit text, insert images and shapes, draw, reorder, merge and split pages, and run Korean and English OCR on scans. You can also search, mark up, fill in forms, sign, add page numbers and watermarks, set a password, shrink files, convert images to and from PDF, and print. The original file is never overwritten.
 
 Licensed under [AGPL-3.0-or-later](LICENSE), as required by MuPDF. See [THIRD-PARTY.md](THIRD-PARTY.md).

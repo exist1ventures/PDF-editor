@@ -165,6 +165,9 @@ function formatSize(bytes: number): string {
 export function App() {
   const fontSetRef = useRef<BundledFontSet | null>(null);
   const engineRef = useRef<PdfEditorEngine | null>(null);
+  const printingRef = useRef(false);
+  const searchedRef = useRef<string | null>(null);
+  const followHitRef = useRef(false);
   const historyRef = useRef<DocumentHistory | null>(null);
   const stageScrollRef = useRef<HTMLDivElement | null>(null);
   const docSessionRef = useRef(0);
@@ -399,7 +402,17 @@ export function App() {
       setOcrBusy(true);
       try {
         const png = eng.renderPagePng(pageIdx, 2.0);
+        const pageRef = eng.doc.findPage(pageIdx).asIndirect();
         const ocrLines = await runOfflineOcr(png);
+        // The page may have been undone, moved or closed while it was being read.
+        if (
+          engineRef.current !== eng ||
+          pageIdx >= eng.getPageCount() ||
+          eng.doc.findPage(pageIdx).asIndirect() !== pageRef
+        ) {
+          ocrAttemptedRef.current.delete(sessionKey);
+          return;
+        }
         if (ocrLines.length === 0) {
           if (!isAutomatic) {
             showToast('인식된 글자가 없습니다. 이미지 해상도를 확인해 주세요.', 'warn');
@@ -408,8 +421,9 @@ export function App() {
         }
         const inserted = applyOcrInvisibleTextLayer(eng, pageIdx, ocrLines);
         if (inserted > 0) {
-          setLastOcrLines(ocrLines);
-          commitChange(`자동 OCR (${inserted}줄)`, pageIdx, false, null, isAutomatic);
+          const stillHere = currentPageRef.current === pageIdx;
+          if (stillHere) setLastOcrLines(ocrLines);
+          commitChange(`자동 OCR (${inserted}줄)`, currentPageRef.current, !stillHere, null, isAutomatic);
           showToast(`오프라인 OCR 완료: ${inserted}줄 인식 (검색·선택·글자 고치기 가능)`);
         }
       } catch (err) {
@@ -465,7 +479,9 @@ export function App() {
     // Leaving the open text box puts its text into the document before it is written.
     (document.activeElement as HTMLElement | null)?.blur();
     const eng = engineRef.current;
-    if (!eng) return false;
+    const hist = historyRef.current;
+    if (!eng || !hist) return false;
+    const entry = hist.currentEntry();
     try {
       const suggested =
         other && defaultEditedFilePath(sourcePath ?? fileName ?? '문서.pdf').replace(/-편집\.pdf$/i, `${other.suffix}.pdf`);
@@ -477,7 +493,7 @@ export function App() {
         fileName,
       );
       if (!savedPath) return false;
-      historyRef.current?.markSaved();
+      hist.markSaved(entry);
       syncHistoryFlags();
       showToast(other?.done ?? `저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
       return true;
@@ -497,6 +513,7 @@ export function App() {
 
   const closeSearch = useCallback(() => {
     setSearchOpen(false);
+    searchedRef.current = null;
     setSearchHits(null);
   }, []);
 
@@ -577,9 +594,11 @@ export function App() {
   const handlePrint = useCallback(async () => {
     (document.activeElement as HTMLElement | null)?.blur();
     const eng = engineRef.current;
-    if (!eng) return;
+    if (!eng || printingRef.current) return;
+    printingRef.current = true;
+    const urls: string[] = [];
+    let shown = false;
     try {
-      const urls: string[] = [];
       for (let i = 0; i < eng.getPageCount(); i += 1) {
         showToast(`인쇄 준비 중 (${i + 1}/${eng.getPageCount()}쪽)`);
         await new Promise((resolve) => window.setTimeout(resolve));
@@ -587,8 +606,12 @@ export function App() {
         urls.push(URL.createObjectURL(new Blob([eng.renderPrintJpeg(i).slice()], { type: 'image/jpeg' })));
       }
       setPrintUrls(urls);
+      shown = true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : '인쇄를 준비하지 못했습니다.', 'error');
+    } finally {
+      printingRef.current = false;
+      if (!shown) urls.forEach((url) => URL.revokeObjectURL(url));
     }
   }, [showToast]);
 
@@ -797,25 +820,37 @@ export function App() {
     const eng = engineRef.current;
     if (!searchOpen || !eng) return;
     setSearchHits(null);
-    const timer = window.setTimeout(() => {
-      const hits = searchDocument(eng.doc, searchQuery);
+    let stale = false;
+    const timer = window.setTimeout(async () => {
+      const hits: SearchHit[] = [];
+      for (let from = 0; from < eng.getPageCount(); from += 10) {
+        hits.push(...searchDocument(eng.doc, searchQuery, from, from + 10));
+        await new Promise((resolve) => window.setTimeout(resolve)); // lets typing through in long documents
+        if (stale || engineRef.current !== eng) return;
+      }
+      // Only a new search or a step moves the view. An edit must not pull the user to a result.
+      followHitRef.current = searchedRef.current !== searchQuery;
+      searchedRef.current = searchQuery;
       setSearchHits(hits);
       setSearchIndex(Math.max(0, hits.findIndex((hit) => hit.pageIndex >= currentPageRef.current)));
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
   }, [searchOpen, searchQuery, thumbnails]);
 
   const currentHit = searchHits?.[searchIndex] ?? null;
 
   useEffect(() => {
-    if (currentHit) goToPageRef.current(currentHit.pageIndex);
+    if (currentHit && followHitRef.current) goToPageRef.current(currentHit.pageIndex);
   }, [currentHit]);
 
   // After the page is in view, bring the result itself to the middle.
   useEffect(() => {
     const scroller = stageScrollRef.current;
     const page = currentHit && scroller?.querySelector(`[data-page-index="${currentHit.pageIndex}"]`);
-    if (!scroller || !page) return;
+    if (!scroller || !page || !followHitRef.current) return;
     const y = page.getBoundingClientRect().top + currentHit.quads[0][1] * zoomRef.current;
     scroller.scrollBy(0, y - scroller.getBoundingClientRect().top - scroller.clientHeight / 2);
   }, [currentHit]);
@@ -823,6 +858,7 @@ export function App() {
   const stepSearch = useCallback(
     (delta: 1 | -1) => {
       const count = searchHits?.length ?? 0;
+      followHitRef.current = true;
       if (count > 0) setSearchIndex((i) => (i + delta + count) % count);
     },
     [searchHits],
@@ -1121,7 +1157,7 @@ export function App() {
               target.tagName === 'TEXTAREA' ||
               target.isContentEditable),
         );
-      if (isEditingText || !engineRef.current) return;
+      if (isEditingText || !engineRef.current || document.querySelector('dialog[open]')) return;
 
       const items = e.clipboardData?.items;
       if (!items) return;
@@ -1194,6 +1230,7 @@ export function App() {
       }
       if (meta && ['=', '+', '-', '0'].includes(e.key)) {
         e.preventDefault();
+        if (isInlineEditing) return; // a new size would rebuild the box and drop what is being typed
         if (e.key === '0') handleFit('width');
         else setZoom((z) => clampZoom(z * (e.key === '-' ? 1 / 1.15 : 1.15)));
         return;
@@ -1505,7 +1542,6 @@ export function App() {
             activeLabel={tool === 'note' ? '메모' : tool === 'redact' ? '가리기' : null}
             items={[
               { label: '메모', disabled: !eng, onPick: () => void handleSelectTool('note') },
-              { label: '가리기 (글자까지 지움)', disabled: !eng, onPick: () => void handleSelectTool('redact') },
               { label: '서명…', disabled: !eng, onPick: () => setToolDialog('signature') },
               { label: '쪽 번호…', disabled: !eng, startsGroup: true, onPick: () => setToolDialog('numbers') },
               { label: '워터마크…', disabled: !eng, onPick: () => setToolDialog('watermark') },

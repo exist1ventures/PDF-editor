@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { PageNumberPosition } from '../core/stamp';
 
 export type ToolDialogKind = 'numbers' | 'watermark' | 'protect' | 'signature';
@@ -119,9 +119,12 @@ export function ToolDialog({ kind, onClose, onNumbers, onWatermark, onProtect, o
   const [error, setError] = useState('');
   const { title, note, action } = TEXTS[kind];
 
-  useEffect(() => {
-    ref.current?.showModal();
-    ref.current?.querySelector<HTMLElement>('[data-first]')?.focus();
+  // Closing it before it leaves the page gives the focus back to where it was.
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>('[data-first]')?.focus();
+    return () => dialog.close();
   }, []);
 
   const submit = () => {
@@ -148,7 +151,7 @@ export function ToolDialog({ kind, onClose, onNumbers, onWatermark, onProtect, o
   return (
     <dialog
       ref={ref}
-      className={`modal-card ask-dialog${kind === 'signature' ? ' wide' : ''}`}
+      className={`modal-card app-dialog ask-dialog${kind === 'signature' ? ' wide' : ''}`}
       aria-labelledby="tool-dialog-title"
       onCancel={(e) => {
         e.preventDefault();

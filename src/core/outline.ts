@@ -43,7 +43,12 @@ function resolveOutlinePageIndex(
  * Flatten the PDF's bookmark/outline tree into an ordered list with nesting levels.
  */
 export function readOutline(doc: mupdf.Document): OutlineEntry[] {
-  const raw = doc.loadOutline() as RawOutlineNode[] | null;
+  let raw: RawOutlineNode[] | null;
+  try {
+    raw = doc.loadOutline() as RawOutlineNode[] | null;
+  } catch {
+    return []; // a broken outline, such as one that loops, must not keep the document from opening
+  }
   if (!raw || raw.length === 0) return [];
 
   const pageCount = doc.countPages();

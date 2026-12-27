@@ -97,3 +97,17 @@ describe('T437 outline: readOutline & pageLinks', () => {
     }
   });
 });
+
+it('an outline that loops does not keep the document from opening', () => {
+  const doc = new mupdf.PDFDocument();
+  doc.insertPage(-1, doc.addPage([0, 0, 100, 100], 0, doc.newDictionary(), ''));
+  const outlines = doc.addObject(doc.newDictionary());
+  const item = doc.addObject(doc.newDictionary());
+  item.put('Title', doc.newString('장'));
+  item.put('Parent', outlines);
+  item.put('Next', item);
+  outlines.put('First', item);
+  outlines.put('Last', item);
+  doc.getTrailer().get('Root').put('Outlines', outlines);
+  expect(readOutline(doc)).toEqual([]);
+});

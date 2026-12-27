@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { TEXT_EDIT_LIMITATIONS } from '../core/limits';
 import { getPlatformLabels } from '../platform/os';
 
@@ -8,17 +9,24 @@ interface LimitsModalProps {
 
 export function LimitsModal({ mode, onClose }: LimitsModalProps) {
   const labels = getPlatformLabels();
+  const ref = useRef<HTMLDialogElement | null>(null);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
+    <dialog
+      ref={ref}
+      className="modal-card app-dialog"
       aria-labelledby="limits-modal-title"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
       }}
     >
-      <div className="modal-card">
         <h2 id="limits-modal-title" className="modal-title">
           {mode === 'first-use' ? '원래 글자 고치기 안내' : '도움말 및 글자 고치기 한계'}
         </h2>
@@ -50,7 +58,6 @@ export function LimitsModal({ mode, onClose }: LimitsModalProps) {
             {mode === 'first-use' ? '확인하고 계속하기' : '닫기'}
           </button>
         </div>
-      </div>
-    </div>
+    </dialog>
   );
 }

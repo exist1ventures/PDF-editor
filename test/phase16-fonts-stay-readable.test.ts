@@ -102,3 +102,12 @@ it('a page that takes its fonts from the page tree keeps them', () => {
   const before = doc.saveToBuffer('').asUint8Array().slice();
   expect(ink(mark(before, '초안'), '원래 한글')).toEqual(ink(before, '원래 한글'));
 });
+
+it('a line corrected after a text box was added stays readable', () => {
+  const e = PdfEditorEngine.open(createSampleFixturePdf(FONT), FONT);
+  e.addFreeText(0, { rect: [250, 540, 400, 570], text: '상자', fontSize: 14, color: [0, 0, 0] });
+  e.exportBytes(); // every change is kept for undo this way
+  replaceTextLine(e, 0, extractTextLines(e, 0)[0], '바뀐 제목');
+  const page = mupdf.Document.openDocument(e.exportBytes(), 'application/pdf').loadPage(0);
+  expect(page.search('바뀐 제목', 'ignore-case')).toHaveLength(1);
+});

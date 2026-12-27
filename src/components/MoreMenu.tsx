@@ -56,7 +56,7 @@ export function MoreMenu({ activeLabel, items }: MoreMenuProps) {
         className={`tool-btn${activeLabel ? ' active' : ''}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="메모, 가리기, 서명, 쪽 번호, 암호, 용량 줄이기"
+        title="메모, 서명, 쪽 번호, 암호, 용량 줄이기"
         onClick={() => setOpen((v) => !v)}
       >
         <IconMore />
@@ -74,6 +74,7 @@ export function MoreMenu({ activeLabel, items }: MoreMenuProps) {
                 disabled={item.disabled}
                 onClick={() => {
                   setOpen(false);
+                  buttonRef.current?.focus(); // a dialog opened from here gives the focus back to it
                   item.onPick();
                 }}
               >

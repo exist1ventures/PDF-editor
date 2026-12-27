@@ -649,6 +649,8 @@ export function PageCanvas({
         viewBox={`0 0 ${pageSize.width} ${pageSize.height}`}
         style={{ cursor: cursorForTool }}
         onPointerDown={handlePointerDown}
+        // The press would take the focus from the correction input it opens, which commits and closes it.
+        onMouseDown={(e) => tool === 'edit-text' && e.preventDefault()}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onDoubleClick={handleDoubleClick}
@@ -918,6 +920,7 @@ export function PageCanvas({
             value={origEditPopover.value}
             placeholder="내용을 입력하세요"
             onChange={(e) => setOrigEditPopover({ ...origEditPopover, value: e.target.value })}
+            onBlur={commitOrigEdit}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
@@ -928,7 +931,7 @@ export function PageCanvas({
               }
             }}
           />
-          <div className="inline-editor-actions">
+          <div className="inline-editor-actions" onMouseDown={(e) => e.preventDefault()}>
             <button
               type="button"
               className="tool-btn outline"

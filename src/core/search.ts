@@ -30,18 +30,17 @@ export function pageText(doc: mupdf.Document, pageIndex: number): string {
 }
 
 /**
- * Search across all pages of an opened MuPDF document.
+ * Search the pages of an opened MuPDF document, all of them unless a range is given.
  * Case-insensitive (MuPDF default) and supports Unicode including Korean.
  * Returns one SearchHit per match with its pageIndex and highlight quads.
  */
-export function searchDocument(doc: mupdf.Document, query: string): SearchHit[] {
+export function searchDocument(doc: mupdf.Document, query: string, from = 0, to = doc.countPages()): SearchHit[] {
   const needle = query.trim();
   if (needle.length === 0) return [];
 
-  const count = doc.countPages();
   const hits: SearchHit[] = [];
 
-  for (let pageIndex = 0; pageIndex < count; pageIndex += 1) {
+  for (let pageIndex = from; pageIndex < Math.min(to, doc.countPages()); pageIndex += 1) {
     const page = doc.loadPage(pageIndex);
     try {
       const rawMatches = page.search(needle, 'ignore-case');

@@ -29,6 +29,17 @@ describe('Unsaved work', () => {
     expect(history.isUnsaved()).toBe(true);
   });
 
+  it('stays unsaved when the edit came while the file was being written', () => {
+    const history = new DocumentHistory(bytes(0));
+    history.push(bytes(1), 'a');
+    const written = history.currentEntry();
+    history.push(bytes(2), 'b');
+    history.markSaved(written);
+    expect(history.isUnsaved()).toBe(true);
+    history.undo();
+    expect(history.isUnsaved()).toBe(false);
+  });
+
   it('stays unsaved when the saved state has dropped out of the history', () => {
     const history = new DocumentHistory(bytes(0), '원본 열기', 2);
     history.push(bytes(1), 'a');

@@ -13,8 +13,8 @@ export function FormLayer({ fields, zoom, onSetField, onEditingChange }: FormLay
     if (field.readOnly || field.kind === 'button' || field.kind === 'other') return null;
     const [x0, y0, x1, y1] = field.rect;
     const height = (y1 - y0) * zoom;
-    // The value is in the key so a saved or undone value replaces the input, while the others keep the focus.
-    const key = `${index}:${field.value}:${field.checked}`;
+    // The value is in the key of a text input so a saved or undone value replaces it, while the others keep the focus.
+    const key = field.kind === 'text' ? `${index}:${field.value}` : index;
     const name = field.label || field.name || '양식 칸';
     const style = {
       left: x0 * zoom,

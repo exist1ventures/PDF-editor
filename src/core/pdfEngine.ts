@@ -954,7 +954,8 @@ export class PdfEditorEngine {
   }
 
   exportBytes(): Uint8Array {
-    const rawBuf = this.doc.saveToBuffer('garbage=2,compress');
+    // No garbage collection on the open document: it renumbers objects, and fonts added later would point to wrong ones.
+    const rawBuf = this.doc.saveToBuffer('compress');
     const raw = rawBuf.asUint8Array().slice();
     rawBuf.destroy();
 
