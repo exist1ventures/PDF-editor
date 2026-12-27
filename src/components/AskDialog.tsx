@@ -9,7 +9,11 @@ export function AskDialog({ ask }: { ask: AskRequest }) {
   const ref = useRef<HTMLDialogElement | null>(null);
   const [password, setPassword] = useState('');
 
-  useEffect(() => ref.current?.showModal(), []);
+  // showModal focuses the first control, which would be the one that discards the work.
+  useEffect(() => {
+    ref.current?.showModal();
+    ref.current?.querySelector<HTMLElement>('[data-first]')?.focus();
+  }, []);
 
   return (
     <dialog
@@ -40,7 +44,7 @@ export function AskDialog({ ask }: { ask: AskRequest }) {
             <span>암호</span>
             <input
               type="password"
-              autoFocus
+              data-first
               autoComplete="off"
               value={password}
               aria-describedby="ask-note"
@@ -64,7 +68,7 @@ export function AskDialog({ ask }: { ask: AskRequest }) {
           <button type="button" className="tool-btn outline" onClick={() => ask.resolve(null)}>
             취소
           </button>
-          <button type="submit" className="tool-btn primary" autoFocus={ask.kind === 'unsaved'}>
+          <button type="submit" className="tool-btn primary" data-first={ask.kind === 'unsaved' || undefined}>
             {ask.kind === 'unsaved' ? '다른 이름으로 저장' : '열기'}
           </button>
         </div>

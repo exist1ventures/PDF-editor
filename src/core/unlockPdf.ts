@@ -16,7 +16,7 @@ export function unlockPdf(bytes: Uint8Array, password?: string): Uint8Array {
     }
     const pdf = doc.asPDF();
     if (!pdf) throw new Error('올바른 PDF 문서가 아닙니다.');
-    return pdf.saveToBuffer('decrypt').asUint8Array().slice();
+    return pdf.saveToBuffer('encrypt=none').asUint8Array().slice();
   } finally {
     doc.destroy();
   }

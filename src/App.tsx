@@ -1120,7 +1120,7 @@ export function App() {
             title={`다른 이름으로 저장 (${platformLabels.saveAsShortcut})`}
           >
             <IconSave />
-            <span>다른 이름으로 저장</span>
+            <span>저장</span>
           </button>
           <button
             type="button"

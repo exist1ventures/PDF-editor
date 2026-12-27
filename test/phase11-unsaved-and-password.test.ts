@@ -3,6 +3,7 @@ import * as mupdf from 'mupdf';
 import { createSampleFixturePdf, loadBundledFontBytes } from '../scripts/generate-test-pdf';
 import { DocumentHistory } from '../src/core/history';
 import { PdfEditorEngine } from '../src/core/pdfEngine';
+import { defaultEditedFilePath } from '../src/core/saveGuard';
 import { PasswordRequiredError, unlockPdf } from '../src/core/unlockPdf';
 
 const bytes = (n: number) => new Uint8Array([n]);
@@ -70,5 +71,13 @@ describe('Password-protected PDF', () => {
   it('returns a PDF without a password unchanged', () => {
     const bytes = createSampleFixturePdf(font);
     expect(unlockPdf(bytes)).toBe(bytes);
+  });
+});
+
+describe('Suggested save path', () => {
+  it('stays in the original folder with the separators the system gave', () => {
+    expect(defaultEditedFilePath('C:\\문서\\계약서.pdf')).toBe('C:\\문서\\계약서-편집.pdf');
+    expect(defaultEditedFilePath('/a/b/계약서.pdf')).toBe('/a/b/계약서-편집.pdf');
+    expect(defaultEditedFilePath('계약서.pdf')).toBe('계약서-편집.pdf');
   });
 });
