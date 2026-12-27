@@ -589,6 +589,10 @@ textarea {
   gap: 10px;
 }
 
+.thumb-list[hidden] {
+  display: none;
+}
+
 .thumb-item {
   position: relative;
   display: flex;

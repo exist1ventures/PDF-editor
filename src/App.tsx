@@ -1368,7 +1368,7 @@ export function App() {
   // The bar itself always stays: if it came and went, the page would jump under the pointer in the middle of a drag.
   const barInUse = !isInlineEditing;
   const showColors =
-    barInUse && !textSelection && (selectedAnnot !== null || ['square', 'line', 'arrow', 'ink', 'highlight'].includes(tool));
+    barInUse && !textSelection && ((selectedAnnot !== null && !selectedAnnot.isImageStamp) || ['square', 'line', 'arrow', 'ink', 'highlight'].includes(tool));
 
   const eng = engineRef.current;
 
