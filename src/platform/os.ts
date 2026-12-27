@@ -2,6 +2,7 @@ export interface PlatformLabels {
   isMac: boolean;
   openShortcut: string;
   saveAsShortcut: string;
+  viewShortcutSummary: string;
   undoShortcut: string;
   redoShortcut: string;
   pasteShortcut: string;
@@ -29,6 +30,7 @@ export function getPlatformLabels(isMac = isMacPlatform()): PlatformLabels {
       isMac: true,
       openShortcut: '⌘O',
       saveAsShortcut: '⌘⇧S',
+      viewShortcutSummary: '인쇄 ⌘P · 확대 ⌘+ · 축소 ⌘− · 폭 맞춤 ⌘0 · 쪽 넘기기 Page Up/Down',
       undoShortcut: '⌘Z',
       redoShortcut: '⌘⇧Z',
       pasteShortcut: '⌘V',
@@ -50,6 +52,7 @@ export function getPlatformLabels(isMac = isMacPlatform()): PlatformLabels {
     isMac: false,
     openShortcut: 'Ctrl+O',
     saveAsShortcut: 'Ctrl+Shift+S',
+    viewShortcutSummary: '인쇄 Ctrl+P · 확대 Ctrl++ · 축소 Ctrl+− · 폭 맞춤 Ctrl+0 · 쪽 넘기기 Page Up/Down',
     undoShortcut: 'Ctrl+Z',
     redoShortcut: 'Ctrl+Shift+Z',
     pasteShortcut: 'Ctrl+V',

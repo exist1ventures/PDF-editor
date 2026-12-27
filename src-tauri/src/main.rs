@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod macos_drop;
+mod quit_guard;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -312,6 +313,10 @@ fn main() {
                 let _ = app.state::<PendingOpenPdf>().queue_or_should_emit(pdf_path);
             }
             #[cfg(target_os = "macos")]
+            if !quit_guard::native::install(app.handle().clone()) {
+                eprintln!("unsaved-work guard for quit could not be installed");
+            }
+            #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 let _ = window.with_webview(move |wv| {
@@ -326,7 +331,8 @@ fn main() {
             convert_image_bytes_to_png,
             write_pdf_safe,
             take_pending_open_pdf,
-            run_vision_ocr
+            run_vision_ocr,
+            quit_guard::set_unsaved
         ])
         .build(tauri::generate_context!())
         .expect("failed to build PDF 편집 Tauri application");

@@ -28,6 +28,17 @@
     "active": true,
     "icon": [
       "icons/icon.png"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "pdf"
+        ],
+        "name": "PDF 문서",
+        "mimeType": "application/pdf",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
     ]
   }
 }

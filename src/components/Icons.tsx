@@ -36,6 +36,14 @@ export const IconSave = (p: IconProps) => (
   </Svg>
 );
 
+export const IconPrint = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.5 6V2.5H11.5V6" />
+    <path d="M4.5 11.5H2.5V6H13.5V11.5H11.5" />
+    <path d="M4.5 9.5H11.5V13.5H4.5V9.5Z" />
+  </Svg>
+);
+
 export const IconSelect = (p: IconProps) => (
   <Svg {...p}>
     <path d="M3.5 2.5L12.5 8.5L8.2 9.4L6.2 13.2L3.5 2.5Z" />

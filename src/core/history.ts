@@ -11,12 +11,14 @@ export interface HistoryEntry {
 export class DocumentHistory {
   private entries: HistoryEntry[];
   private cursor: number;
+  private saved: HistoryEntry;
   private readonly maxEntries: number;
 
   constructor(initialBytes: Uint8Array, initialLabel = '원본 열기', maxEntries = 30) {
     this.maxEntries = Math.max(2, maxEntries);
     this.entries = [{ bytes: initialBytes.slice(), label: initialLabel }];
     this.cursor = 0;
+    this.saved = this.entries[0];
   }
 
   current(): Uint8Array {
@@ -35,7 +37,17 @@ export class DocumentHistory {
     return this.cursor < this.entries.length - 1;
   }
 
-  push(bytes: Uint8Array, label: string): void {
+  isUnsaved(): boolean {
+    return this.entries[this.cursor] !== this.saved;
+  }
+
+  markSaved(): void {
+    this.saved = this.entries[this.cursor];
+  }
+
+  /** `automatic` marks a change the user did not make (page OCR), which alone is not worth a save prompt. */
+  push(bytes: Uint8Array, label: string, automatic = false): void {
+    const wasSaved = !this.isUnsaved();
     // Discard redo tail when pushing a new edit
     if (this.cursor < this.entries.length - 1) {
       this.entries = this.entries.slice(0, this.cursor + 1);
@@ -46,6 +58,7 @@ export class DocumentHistory {
       this.entries = this.entries.slice(overflow);
     }
     this.cursor = this.entries.length - 1;
+    if (automatic && wasSaved) this.markSaved();
   }
 
   undo(): Uint8Array | null {

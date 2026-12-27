@@ -22,8 +22,8 @@ export const TEXT_EDIT_LIMITATIONS: readonly LimitationItem[] = [
   },
   {
     number: '4',
-    title: '윤곽선 글자·암호 PDF 불가',
-    detail: '글자가 도형 윤곽선으로 바뀐 PDF와 암호가 걸린 PDF는 편집할 수 없습니다.',
+    title: '윤곽선 글자 불가, 암호 PDF는 암호 필요',
+    detail: '글자가 도형 윤곽선으로 바뀐 PDF는 고칠 수 없습니다. 암호가 걸린 PDF는 암호를 넣으면 편집할 수 있고, 저장한 새 파일에는 암호가 없습니다.',
   },
 ] as const;
 

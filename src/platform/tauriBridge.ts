@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import type { OcrLine } from '../core/ocr';
 import type { ExtraFontBytes } from '../core/pdfEngine';
@@ -259,6 +260,18 @@ export async function subscribeFileOpenEvent(
     }
   });
   return unlisten;
+}
+
+/** `mayClose` decides whether the window closes; ⌘Q and Dock quit arrive here too while work is unsaved. */
+export async function subscribeCloseRequest(mayClose: () => Promise<boolean>): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return getCurrentWindow().onCloseRequested(async (event) => {
+    if (!(await mayClose())) event.preventDefault();
+  });
+}
+
+export function reportUnsaved(unsaved: boolean): void {
+  if (isTauriRuntime()) void invoke('set_unsaved', { unsaved });
 }
 
 function pickBrowserFile(accept: string): Promise<OpenedFile | null> {

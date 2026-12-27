@@ -30,7 +30,10 @@ import {
 } from './core/pdfEngine';
 import type { RichTextDoc } from './core/richText';
 import { defaultEditedFilePath } from './core/saveGuard';
+import { addRecentFile, parseRecentFiles } from './core/recentFiles';
 import { extractTextLines, replaceTextLine, type TextLineInfo } from './core/textEdit';
+import { PasswordRequiredError, unlockPdf } from './core/unlockPdf';
+import { clampZoom, fitZoom, parsePageNumber, type FitMode } from './core/viewZoom';
 import {
   base64ToUint8,
   convertImageBytesToPngNative,
@@ -40,8 +43,10 @@ import {
   pickAndOpenPdf,
   pickImageFile,
   readDroppedFile,
+  reportUnsaved,
   runOfflineOcr,
   savePdfAsDialog,
+  subscribeCloseRequest,
   subscribeFileOpenEvent,
   subscribeNativeDragState,
   subscribeNativeDropPayload,
@@ -51,6 +56,7 @@ import {
   type NativeDropPayload,
 } from './platform/tauriBridge';
 import { getPlatformLabels, isMacPlatform } from './platform/os';
+import { AskDialog, type AskRequest } from './components/AskDialog';
 import {
   IconArrow,
   IconEditText,
@@ -60,6 +66,7 @@ import {
   IconInk,
   IconLine,
   IconOpen,
+  IconPrint,
   IconRedo,
   IconSave,
   IconSelect,
@@ -75,11 +82,14 @@ import {
   type EditorTool,
   type QuickTextSeed,
 } from './components/PageCanvas';
+import { PrintSheets } from './components/PrintSheets';
 import { ThumbnailSidebar, type ThumbnailEntry } from './components/ThumbnailSidebar';
 
 const COLOR_SWATCHES = ['#111111', '#c62828', '#1d4ed8', '#15803d', '#eab308', '#6b7280'];
 const BORDER_WIDTHS = [1, 2, 3, 5];
 const FONT_SIZES = [11, 14, 18, 24, 32];
+const ZOOM_STEPS = [50, 75, 100, 125, 150, 200, 300];
+const RECENT_KEY = 'recent-files';
 
 interface ToastState {
   message: string;
@@ -150,6 +160,12 @@ export function App() {
 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [hasUnsaved, setHasUnsaved] = useState(false);
+  const [ask, setAsk] = useState<AskRequest | null>(null);
+  const askRef = useRef<AskRequest | null>(null);
+  const [printUrls, setPrintUrls] = useState<string[] | null>(null);
+  const [pageInput, setPageInput] = useState<string | null>(null);
+  const [recentFiles, setRecentFiles] = useState(() => parseRecentFiles(localStorage.getItem(RECENT_KEY)));
 
   const [hasSeenTextEditNotice, setHasSeenTextEditNotice] = useState(false);
   const [modalMode, setModalMode] = useState<'first-use' | 'help' | null>(null);
@@ -160,6 +176,56 @@ export function App() {
     setToast({ message, tone });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), tone === 'info' ? 3000 : 4800);
+  }, []);
+
+  /** Shows one question at a time; a newer question cancels the one on screen. */
+  const askUser = useCallback(
+    (
+      question:
+        | Omit<Extract<AskRequest, { kind: 'unsaved' }>, 'resolve'>
+        | Omit<Extract<AskRequest, { kind: 'password' }>, 'resolve'>,
+    ) =>
+      new Promise<string | null>((resolve) => {
+        askRef.current?.resolve(null);
+        const next: AskRequest = {
+          ...question,
+          resolve: (answer) => {
+            if (askRef.current === next) {
+              askRef.current = null;
+              setAsk(null);
+            }
+            resolve(answer);
+          },
+        };
+        askRef.current = next;
+        setAsk(next);
+      }),
+    [],
+  );
+
+  const unlockWithPrompt = useCallback(
+    async (bytes: Uint8Array, name: string): Promise<Uint8Array | null> => {
+      let password: string | undefined;
+      for (;;) {
+        try {
+          return unlockPdf(bytes, password);
+        } catch (err) {
+          if (!(err instanceof PasswordRequiredError)) throw err;
+          const typed = await askUser({ kind: 'password', name, message: err.message });
+          if (typed === null) return null;
+          password = typed;
+        }
+      }
+    },
+    [askUser],
+  );
+
+  const updateRecentFiles = useCallback((change: (list: string[]) => string[]) => {
+    setRecentFiles((prev) => {
+      const next = change(prev);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      return next;
+    });
   }, []);
 
   const ensureFontsLoaded = useCallback(async (): Promise<BundledFontSet> => {
@@ -221,15 +287,22 @@ export function App() {
     const hist = historyRef.current;
     setCanUndo(Boolean(hist?.canUndo()));
     setCanRedo(Boolean(hist?.canRedo()));
+    setHasUnsaved(Boolean(hist?.isUnsaved()));
   }, []);
 
   const commitChange = useCallback(
-    (label: string, targetPage = currentPage, refreshThumbs = false, selectIndex: number | null = null) => {
+    (
+      label: string,
+      targetPage = currentPage,
+      refreshThumbs = false,
+      selectIndex: number | null = null,
+      automatic = false,
+    ) => {
       const eng = engineRef.current;
       const hist = historyRef.current;
       if (!eng || !hist) return;
       const snapshot = eng.exportBytes();
-      hist.push(snapshot, label);
+      hist.push(snapshot, label, automatic);
       if (refreshThumbs) {
         rebuildThumbnails(eng);
       } else {
@@ -280,7 +353,7 @@ export function App() {
         const inserted = applyOcrInvisibleTextLayer(eng, pageIdx, ocrLines);
         if (inserted > 0) {
           setLastOcrLines(ocrLines);
-          commitChange(`자동 OCR (${inserted}줄)`, pageIdx, false);
+          commitChange(`자동 OCR (${inserted}줄)`, pageIdx, false, null, isAutomatic);
           showToast(`오프라인 OCR 완료: ${inserted}줄 인식 (검색·선택·글자 고치기 가능)`);
         }
       } catch (err) {
@@ -331,11 +404,44 @@ export function App() {
     scroller.querySelector(`[data-page-index="${currentPage}"]`)?.scrollIntoView({ block: 'start' });
   }, [currentPage, zoom]);
 
+  const saveDocument = useCallback(async (): Promise<boolean> => {
+    // Leaving the open text box puts its text into the document before it is written.
+    (document.activeElement as HTMLElement | null)?.blur();
+    const eng = engineRef.current;
+    if (!eng) return false;
+    try {
+      const bytes = eng.exportBytes();
+      const savedPath = await savePdfAsDialog(bytes, sourcePath, undefined, '다른 이름으로 저장', fileName);
+      if (!savedPath) return false;
+      historyRef.current?.markSaved();
+      syncHistoryFlags();
+      showToast(`저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '저장에 실패했습니다.', 'error');
+      return false;
+    }
+  }, [fileName, showToast, sourcePath, syncHistoryFlags]);
+
+  /** True when the current document may be replaced or closed. */
+  const settleUnsaved = useCallback(async (): Promise<boolean> => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (!historyRef.current?.isUnsaved()) return true;
+    const answer = await askUser({ kind: 'unsaved', name: fileName ?? '문서' });
+    return answer === 'save' ? saveDocument() : answer === 'discard';
+  }, [askUser, fileName, saveDocument]);
+
   const loadDocumentBytes = useCallback(
-    async (bytes: Uint8Array, path: string | null, name: string) => {
+    async (lockedBytes: Uint8Array, path: string | null, name: string) => {
       try {
+        const bytes = await unlockWithPrompt(lockedBytes, name);
+        if (!bytes) return;
         const fonts = await ensureFontsLoaded();
         const nextEng = PdfEditorEngine.open(bytes, fonts.regular, fonts.extra);
+        if (!(await settleUnsaved())) {
+          nextEng.destroy();
+          return;
+        }
         engineRef.current?.destroy();
         engineRef.current = nextEng;
         historyRef.current = new DocumentHistory(bytes, '원본 열기');
@@ -344,18 +450,33 @@ export function App() {
         setLastOcrLines(null);
         setSourcePath(path && path.trim() ? path : null);
         setFileName(name);
+        setPrintUrls(null);
+        if (path && isTauriRuntime()) updateRecentFiles((list) => addRecentFile(list, path));
         setSelectedPages(new Set());
         stageScrollRef.current?.scrollTo(0, 0);
         rebuildThumbnails(nextEng);
         syncPageView(nextEng, 0);
         syncHistoryFlags();
-        showToast(`열림: ${name} (${nextEng.getPageCount()}쪽)`);
+        showToast(
+          bytes === lockedBytes
+            ? `열림: ${name} (${nextEng.getPageCount()}쪽)`
+            : `열림: ${name}. 저장하는 새 파일에는 암호가 없습니다.`,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'PDF를 열지 못했습니다.';
         showToast(msg, 'error');
       }
     },
-    [ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView],
+    [
+      ensureFontsLoaded,
+      rebuildThumbnails,
+      settleUnsaved,
+      showToast,
+      syncHistoryFlags,
+      syncPageView,
+      unlockWithPrompt,
+      updateRecentFiles,
+    ],
   );
 
   const handleOpen = useCallback(async () => {
@@ -368,18 +489,75 @@ export function App() {
     }
   }, [loadDocumentBytes, showToast]);
 
-  const handleSaveAs = useCallback(async () => {
+  const handleSaveAs = useCallback(() => void saveDocument(), [saveDocument]);
+
+  const handleOpenRecent = async (path: string) => {
+    try {
+      const opened = await openPdfByPath(path);
+      await loadDocumentBytes(opened.bytes, opened.path, opened.name);
+    } catch {
+      updateRecentFiles((list) => list.filter((p) => p !== path));
+      showToast('파일이 옮겨졌거나 지워져 목록에서 뺐습니다.', 'warn');
+    }
+  };
+
+  // shortcut: pages print as 200 dpi pictures held in memory, print from the PDF itself if long documents need it
+  const handlePrint = useCallback(async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
     const eng = engineRef.current;
     if (!eng) return;
     try {
-      const bytes = eng.exportBytes();
-      const savedPath = await savePdfAsDialog(bytes, sourcePath, undefined, '다른 이름으로 저장', fileName);
-      if (!savedPath) return;
-      showToast(`저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
+      const urls: string[] = [];
+      for (let i = 0; i < eng.getPageCount(); i += 1) {
+        showToast(`인쇄 준비 중 (${i + 1}/${eng.getPageCount()}쪽)`);
+        await new Promise((resolve) => window.setTimeout(resolve));
+        if (engineRef.current !== eng) return;
+        urls.push(URL.createObjectURL(new Blob([eng.renderPrintJpeg(i).slice()], { type: 'image/jpeg' })));
+      }
+      setPrintUrls(urls);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '저장에 실패했습니다.', 'error');
+      showToast(err instanceof Error ? err.message : '인쇄를 준비하지 못했습니다.', 'error');
     }
-  }, [fileName, showToast, sourcePath]);
+  }, [showToast]);
+
+  const handleFit = useCallback(
+    (mode: FitMode) => {
+      const eng = engineRef.current;
+      const scroller = stageScrollRef.current;
+      if (!eng || !scroller) return;
+      const style = getComputedStyle(scroller);
+      const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      const meta = eng.getPageMeta(currentPage);
+      // 2px is the page border; a whole page keeps the top padding on both sides.
+      setZoom(
+        fitZoom(
+          mode,
+          scroller.clientWidth - padX - 2,
+          scroller.clientHeight - 2 * parseFloat(style.paddingTop) - 2,
+          meta.width,
+          meta.height,
+        ),
+      );
+    },
+    [currentPage],
+  );
+
+  const goToPage = useCallback(
+    (index: number) => {
+      const eng = engineRef.current;
+      if (!eng || index === currentPage || index < 0 || index >= eng.getPageCount()) return;
+      setLastOcrLines(null);
+      syncPageView(eng, index);
+    },
+    [currentPage, syncPageView],
+  );
+
+  useEffect(() => reportUnsaved(hasUnsaved || isInlineEditing), [hasUnsaved, isInlineEditing]);
+
+  useEffect(() => {
+    const subscription = subscribeCloseRequest(settleUnsaved);
+    return () => void subscription.then((unlisten) => unlisten());
+  }, [settleUnsaved]);
 
   const handleUndo = useCallback(async () => {
     const hist = historyRef.current;
@@ -477,12 +655,14 @@ export function App() {
   );
 
   const handleDroppedPdfBytes = useCallback(
-    async (pdfBytes: Uint8Array, pdfName: string, pdfPath: string | null, clientX: number, clientY: number) => {
-      const eng = engineRef.current;
-      if (!eng) {
-        await loadDocumentBytes(pdfBytes, pdfPath, pdfName);
+    async (lockedBytes: Uint8Array, pdfName: string, pdfPath: string | null, clientX: number, clientY: number) => {
+      if (!engineRef.current) {
+        await loadDocumentBytes(lockedBytes, pdfPath, pdfName);
         return;
       }
+      const pdfBytes = await unlockWithPrompt(lockedBytes, pdfName);
+      const eng = engineRef.current;
+      if (!pdfBytes || !eng) return;
       const inspected = inspectAndRenderSinglePagePdf(pdfBytes, 2.0);
       if (inspected.pageCount === 1 && inspected.firstPagePng) {
         insertImageAtDropPoint(inspected.firstPagePng, clientX, clientY, '1쪽 PDF 그림 삽입');
@@ -494,7 +674,7 @@ export function App() {
         showToast(`${pdfName} (${added}쪽)을 현재 페이지 뒤에 합쳤습니다.`);
       }
     },
-    [commitChange, currentPage, insertImageAtDropPoint, loadDocumentBytes, showToast],
+    [commitChange, currentPage, insertImageAtDropPoint, loadDocumentBytes, showToast, unlockWithPrompt],
   );
 
   const handleNativeDragState = useCallback(
@@ -714,6 +894,7 @@ export function App() {
   // Global keyboard shortcuts + type-anywhere quick text box
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (askRef.current) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         isInlineEditing ||
@@ -741,7 +922,24 @@ export function App() {
         handleSaveAs();
         return;
       }
+      if (meta && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        void handlePrint();
+        return;
+      }
+      if (meta && ['=', '+', '-', '0'].includes(e.key)) {
+        e.preventDefault();
+        if (e.key === '0') handleFit('width');
+        else setZoom((z) => clampZoom(z * (e.key === '-' ? 1 / 1.15 : 1.15)));
+        return;
+      }
       if (isTyping || modalMode !== null) return;
+
+      if (e.key === 'PageDown' || e.key === 'PageUp') {
+        e.preventDefault();
+        goToPage(currentPage + (e.key === 'PageDown' ? 1 : -1));
+        return;
+      }
 
       if (meta && e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -811,8 +1009,11 @@ export function App() {
   }, [
     currentPage,
     getVisiblePageCenter,
+    goToPage,
     handleDeleteSelectedAnnot,
+    handleFit,
     handleOpen,
+    handlePrint,
     handleRedo,
     handleSaveAs,
     handleUndo,
@@ -920,6 +1121,16 @@ export function App() {
           >
             <IconSave />
             <span>다른 이름으로 저장</span>
+          </button>
+          <button
+            type="button"
+            className="tool-btn icon-only"
+            onClick={() => void handlePrint()}
+            disabled={!eng}
+            title={`인쇄 (${platformLabels.isMac ? '⌘P' : 'Ctrl+P'})`}
+            aria-label="인쇄"
+          >
+            <IconPrint />
           </button>
 
           <div className="toolbar-sep" />
@@ -1043,22 +1254,68 @@ export function App() {
 
           <div className="toolbar-sep" />
 
+          <form
+            className="page-jump"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const index = parsePageNumber(pageInput ?? '', pageCount);
+              if (index !== null) goToPage(index);
+              setPageInput(null);
+              (document.activeElement as HTMLElement | null)?.blur();
+            }}
+          >
+            <input
+              aria-label="쪽 번호로 이동"
+              title="쪽 번호를 넣고 Enter"
+              inputMode="numeric"
+              disabled={!eng}
+              value={pageInput ?? (eng ? currentPage + 1 : '')}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => setPageInput(null)}
+            />
+            <span>/ {pageCount}</span>
+          </form>
+
+          <div className="toolbar-sep" />
+
           <button
             type="button"
             className="tool-btn icon-only"
             disabled={!eng}
-            onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => clampZoom(z / 1.15))}
             title="축소"
             aria-label="축소"
           >
             −
           </button>
-          <span className="zoom-label">{Math.round(zoom * 100)}%</span>
+          <select
+            className="prop-select zoom-select"
+            aria-label="화면 크기"
+            disabled={!eng}
+            value="current"
+            onChange={(e) => {
+              const picked = e.target.value;
+              if (picked === 'width' || picked === 'page') handleFit(picked);
+              else setZoom(Number(picked) / 100);
+            }}
+          >
+            <option value="current" hidden>
+              {Math.round(zoom * 100)}%
+            </option>
+            <option value="width">폭 맞춤</option>
+            <option value="page">한 쪽 맞춤</option>
+            {ZOOM_STEPS.map((step) => (
+              <option key={step} value={step}>
+                {step}%
+              </option>
+            ))}
+          </select>
           <button
             type="button"
             className="tool-btn icon-only"
             disabled={!eng}
-            onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+            onClick={() => setZoom((z) => clampZoom(z * 1.15))}
             title="확대"
             aria-label="확대"
           >
@@ -1190,6 +1447,29 @@ export function App() {
                 안내 보기
               </button>
             </div>
+            {recentFiles.length > 0 && (
+              <section className="recent-files" aria-labelledby="recent-title">
+                <div className="recent-head">
+                  <h2 id="recent-title">최근 파일</h2>
+                  <button type="button" className="tool-btn" onClick={() => updateRecentFiles(() => [])}>
+                    기록 지우기
+                  </button>
+                </div>
+                <ul>
+                  {recentFiles.map((path) => {
+                    const parts = path.replace(/\\/g, '/').split('/');
+                    return (
+                      <li key={path}>
+                        <button type="button" title={path} onClick={() => void handleOpenRecent(path)}>
+                          <span>{parts.at(-1)}</span>
+                          <span>{parts.at(-2)}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
             <div className="empty-meta">
               인터넷 0 · 원본 덮어쓰기 금지 · 기본 저장 {'<원본>-편집.pdf'} · {platformLabels.ocrEngineLabel}
             </div>
@@ -1240,7 +1520,9 @@ export function App() {
               try {
                 const other = await pickAndOpenPdf('합칠 PDF 선택');
                 if (!other) return;
-                const added = mergePdfAfter(eng, idx, other.bytes);
+                const otherBytes = await unlockWithPrompt(other.bytes, other.name);
+                if (!otherBytes) return;
+                const added = mergePdfAfter(eng, idx, otherBytes);
                 setSelectedPages(new Set());
                 commitChange(`PDF 합치기 (+${added}쪽)`, idx + 1, true);
                 showToast(`${other.name} (${added}쪽)을 합쳤습니다.`);
@@ -1469,6 +1751,10 @@ export function App() {
           </main>
         </div>
       )}
+
+      {printUrls && <PrintSheets urls={printUrls} />}
+
+      {ask && <AskDialog key={ask.kind === 'password' ? ask.message : ask.kind} ask={ask} />}
 
       {modalMode && <LimitsModal mode={modalMode} onClose={() => setModalMode(null)} />}
 

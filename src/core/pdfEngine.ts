@@ -281,6 +281,19 @@ export class PdfEditorEngine {
     return png;
   }
 
+  /** One page for printing at 200 dpi. Landscape pages are turned so they fill portrait paper. */
+  renderPrintJpeg(pageIndex: number): Uint8Array {
+    const page = this.loadPage(pageIndex);
+    const [x0, y0, x1, y1] = page.getBounds();
+    const scale = mupdf.Matrix.scale(200 / 72, 200 / 72);
+    const matrix =
+      x1 - x0 > y1 - y0 ? mupdf.Matrix.concat(scale, mupdf.Matrix.rotate(90)) : scale;
+    const pix = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
+    const jpeg = pix.asJPEG(90, false).slice();
+    pix.destroy();
+    return jpeg;
+  }
+
   private renderFreeTextAppearance(
     annot: mupdf.PDFAnnotation,
     rect: RectTuple,
