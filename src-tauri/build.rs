@@ -21,7 +21,13 @@ fn compile_macos_vision_helper() {
         };
 
         if needs_build {
+            // Without a target, swiftc only supports the macOS version of the build machine.
+            let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+                Ok("aarch64") => "arm64",
+                _ => "x86_64",
+            };
             let status = Command::new("/usr/bin/swiftc")
+                .args(["-target", &format!("{arch}-apple-macos13.0")])
                 .args(["-O", "-framework", "Vision", "-framework", "ImageIO"])
                 .arg(&src)
                 .arg("-o")

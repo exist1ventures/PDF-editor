@@ -1,6 +1,8 @@
 node_modules/
 dist/
 src-tauri/target/
+src-tauri/gen/schemas/
+release/
 src-tauri/resources/vision-ocr
 public/ocr/
 .DS_Store

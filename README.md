@@ -1,72 +1,63 @@
-# PDF 편집 (`pdf-editor-mac`)
+# PDF 편집
 
-맥(macOS)에서 바탕화면 더블클릭으로 실행하는 **완전 오프라인 PDF 편집 앱**입니다.
+맥과 윈도우에서 쓰는 PDF 편집 앱입니다. 인터넷 없이 동작하고, 연 파일을 어디로도 보내지 않습니다.
 
-- **앱 이름**: `PDF 편집`
-- **번들 ID**: `com.exist1.pdfeditor`
-- **엔진**: MuPDF WASM (`mupdf` 1.28.x) + Tauri 2 (Rust + WKWebView) + Vite + TypeScript + React
-- **오프라인 OCR**: macOS 내장 Apple Vision (`VNRecognizeTextRequest`, `ko-KR` · `en-US`, 네이티브 Swift 헬퍼)
-- **내장 한글 글꼴 (전부 SIL OFL 1.1)**:
-  - 고딕 일반: `NotoSansKR.ttf` (+ UI용 `NotoSansKR-{Regular,Bold}.woff2`)
-  - 고딕 굵게: `IBMPlexSansKR-Bold.ttf`
-  - 명조: `NanumMyeongjo-Regular.ttf`
-  - 고정폭: `NanumGothicCoding-Regular.ttf`
+## 내려받기
 
-## 라이선스 및 사용 범위
+| | 파일 | 필요한 환경 |
+| --- | --- | --- |
+| **맥** | [PDF-Editor-macOS-arm64.dmg](../../releases/latest/download/PDF-Editor-macOS-arm64.dmg) | macOS 13 이상, 애플 실리콘(M1 이후) |
+| **윈도우** | [PDF-Editor-Windows-x64-setup.exe](../../releases/latest/download/PDF-Editor-Windows-x64-setup.exe) | 윈도우 10·11, 64비트 |
 
-> **개인용, 외부 배포 없음**
->
-> 이 앱은 **MuPDF (`mupdf`, AGPL-3.0-or-later)**를 단일 PDF 엔진으로 사용합니다.
-> 개인 사용 목적이며 외부에 배포하지 않습니다. 외부 배포가 필요한 경우 AGPL-3.0 의무(전체 소스 공개)를 준수하거나 별도 상업 라이선스가 필요합니다.
-> 동봉된 한글 글꼴(`public/fonts/*.ttf`, `*.woff2`)은 모두 **SIL Open Font License 1.1 (OFL-1.1)**을 따릅니다.
+지난 버전은 [릴리스 목록](../../releases)에 있습니다.
 
-## 주요 기능
+### 맥에 설치하기
 
-1. **pdf24식 인라인 글자 상자 · 1행 서식바 · 부분 서식**
-   - `글자` 도구로 페이지 클릭 시 팝업 없이 그 자리에 바로 편집 가능한 글자 상자를 생성합니다.
-   - 아무것도 선택되지 않은 상태에서 바로 글자 키를 입력하면 현재 보이는 화면 가운데에 상자가 열리며 즉시 입력됩니다.
-   - 글자 없이 포커스가 빠지면 빈 상자가 자동으로 삭제됩니다.
-   - 글자가 들어가면 상자 바로 위에 1행 서식바(폰트 · 크기 · 굵게 `⌘B` · 기울임 `⌘I` · 밑줄 `⌘U` · 취소선 `⌘⇧X` · 색 · 좌/중/우 정렬)가 나타납니다.
-   - 드래그로 선택한 일부 구간에만 부분 서식을 적용할 수 있으며, 저장 시 PDF에도 굵은 글꼴·기울임 변환·밑줄/취소선 선·색상이 구간 그대로 기록됩니다.
-2. **클립보드 그림 붙여넣기 (`⌘V`) 및 도형·펜·형광펜**
-   - 스크린샷 등 클립보드 이미지를 `⌘V`로 현재 페이지에 바로 삽입하고 끌어서 이동할 수 있습니다(글자 상자 편집 중에는 일반 텍스트 붙여넣기 유지).
-   - 사각형(Square), 선(Line), 화살표(Line + ClosedArrow), 그림(PNG/JPG Stamp), 펜(Ink), 형광펜(Highlight, 글자 위 드래그 자동 스냅), 선택·이동·삭제·`⌘Z`/`⌘⇧Z` 실행 취소/다시 실행.
-3. **페이지 정리 (왼쪽 썸네일)**
-   - 썸네일 드래그 순서 변경, 우클릭 메뉴(90° 회전 · 빼기 · 뒤에 빈 페이지 넣기 · 다른 PDF 합치기), 체크박스 선택 페이지 새 파일로 분리(나누기).
-4. **오프라인 자동 OCR (스캔·그림 페이지)**
-   - 글자가 없는 스캔 페이지를 감지하면 macOS 내장 Vision(`ko-KR`, `en-US`)으로 오프라인 글자 인식을 자동 실행합니다.
-   - 인식 결과는 보이지 않는 검색·선택 텍스트 층(`3 Tr`)으로 PDF에 심어져 검색·선택·'글자 고치기'가 바로 가능해지며, 원하면 '편집 상자로 변환'도 할 수 있습니다.
-5. **원래 글자 고치기 및 한계 4가지**
-   - 클릭한 줄의 `stext`를 읽어 원래 글자만 제거(그림·선 유지)한 뒤 같은 자리·크기·색으로 Noto Sans KR을 삽입합니다(길면 자동 축소, 그래도 넘치면 경고).
-   - **한계 4가지** (첫 사용 시 + 도움말에 안내):
-     1. 고친 부분 글꼴이 원래와 다를 수 있음(내장 Noto Sans KR).
-     2. 줄 단위 편집이며, 문단 자동 재배치 없음.
-     3. 스캔(글자 없는 그림) PDF는 직접 고치기 불가 → 오프라인 OCR 또는 '글자 추가' 도구 안내.
-     4. 윤곽선으로 바뀐 글자·암호 걸린 PDF 불가.
+1. 받은 dmg를 열고 `PDF 편집`을 `Applications` 폴더로 끌어 놓습니다.
+2. 앱을 한 번 엽니다. 확인할 수 없는 앱이라는 경고가 뜨면 닫습니다.
+3. 시스템 설정 → 개인정보 보호 및 보안에서 아래로 내려 `그래도 열기`를 누릅니다. 이 단추는 앱을 열어 본 뒤 한 시간쯤만 보입니다.
 
-## 오프라인 OCR 엔진 비교
+### 윈도우에 설치하기
 
-| 엔진 | 라이선스 | 추가 번들 크기 | 한국어 품질 | 오프라인 / 채택 판단 |
-| --- | --- | --- | --- | --- |
-| **macOS Vision (`VNRecognizeTextRequest`)** | macOS 시스템 내장 프레임워크 | **~0.09 MB** (네이티브 Swift 헬퍼만; 언어 모델 OS 내장) | **매우 높음** (`ko-KR`+`en-US` 혼용·문맥 보정·Neural Engine 가속) | **채택.** 외부 모델 다운로드·추가 용량 없이 완전 오프라인 동작 |
-| Tesseract / `tesseract.js` (`kor.traineddata`) | Apache-2.0 | ~15–25 MB (WASM + `kor`/`eng` 학습 데이터 동봉 필요) | 보통 (인쇄체 양호, 작은 글씨·한영 혼용·배경 노이즈에 약함) | 대안. 크로스플랫폼 필요 시만 고려 |
-| PaddleOCR (PP-OCRv4 Korean) | Apache-2.0 | ~50–120 MB+ (추론 런타임 + 검출/인식/방향 모델) | 높음 (한글·표·기울어진 문서 강점) | 보류. 맥 전용 경량 앱 목표 대비 번들 크기·메모리 부담 큼 |
+1. 받은 exe를 실행합니다.
+2. 파란 경고 창이 뜨면 `추가 정보` → `실행`을 누릅니다.
+3. 설치가 끝나면 시작 메뉴에서 `PDF 편집`을 엽니다.
 
-## 오프라인 보장 (인터넷 전송 0)
+경고가 뜨는 이유는 유료 개발자 인증서로 서명하지 않았기 때문입니다. 이 저장소에서 받은 파일일 때만 진행하세요.
 
-- Tauri CSP: `default-src 'self'` (+ WASM/blob/data 최소 권한만 허용).
-- `tauri-plugin-http`·`reqwest` 등 네트워크 크레이트 및 외부 URL 호출 0건.
-- 원본 PDF 경로 덮어쓰기 프론트엔드 + Rust(`write_pdf_safe`) 이중 차단, 기본 파일명 `<원본>-편집.pdf`.
+![PDF 편집 화면](docs/screenshot.png)
 
-## 개발 · 시험 · 빌드
+## 할 수 있는 일
 
-```bash
-npm install
-npm run typecheck
-npm test
-npm run build
-# Rust 빌드 전 memory_pressure 25% 이상 확인 필요 (빌드 + ad-hoc 재서명 + codesign 검증 포함)
-npm run build:app
-# 이미 빌드된 번들 서명 검증만 실행
-npm run verify:codesign
-```
+- 빈 곳에 글자를 넣고 글꼴, 크기, 색, 정렬을 바꿉니다.
+- 원래 있던 글자를 줄 단위로 고칩니다.
+- 그림, 도형, 화살표, 펜, 형광펜을 넣습니다. 그림은 붙여넣기와 자르기도 됩니다.
+- 페이지 순서를 바꾸고, 돌리고, 빼고, 다른 PDF와 합치거나 나눕니다.
+- 스캔한 페이지의 한국어와 영어를 인식해 검색하고 선택할 수 있게 만듭니다.
+
+저장하면 `원래이름-편집.pdf`가 새로 생기고 원본은 덮어쓰지 않습니다.
+
+## 안 되는 것
+
+- 고친 글자의 글꼴이 원래와 다를 수 있습니다.
+- 줄을 고쳐도 문단이 자동으로 다시 정렬되지 않습니다.
+- 암호가 걸린 PDF와, 글자가 윤곽선으로 바뀐 PDF의 글자는 고칠 수 없습니다.
+- 윈도우의 글자 인식은 맥보다 작은 글씨에 약합니다.
+
+## 라이선스
+
+[AGPL-3.0-or-later](LICENSE). PDF 엔진으로 쓴 MuPDF의 라이선스를 따릅니다. 글꼴과 다른 오픈소스는 [THIRD-PARTY.md](THIRD-PARTY.md)에, 직접 빌드하는 방법은 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)에 있습니다.
+
+---
+
+## English
+
+An offline PDF editor for macOS and Windows. It never uploads your files. The interface is in Korean.
+
+Download: [macOS (Apple silicon)](../../releases/latest/download/PDF-Editor-macOS-arm64.dmg) or [Windows (64-bit)](../../releases/latest/download/PDF-Editor-Windows-x64-setup.exe).
+
+The installers are not signed with a paid certificate, so both systems warn you the first time. On macOS, open the app once, then go to System Settings → Privacy & Security and click Open Anyway. On Windows, click More info → Run anyway.
+
+You can add and edit text, insert images and shapes, draw, reorder, merge and split pages, and run Korean and English OCR on scans. The original file is never overwritten.
+
+Licensed under [AGPL-3.0-or-later](LICENSE), as required by MuPDF. See [THIRD-PARTY.md](THIRD-PARTY.md).

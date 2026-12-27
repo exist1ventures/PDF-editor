@@ -45,7 +45,7 @@ function createSyntheticBilingualScanPdf(fontBytes: Uint8Array): Uint8Array {
   return out;
 }
 
-describe('Phase 10 (T393): Windows offline Tesseract OCR, platform labels, and unknown-path overwrite guard', () => {
+describe('Phase 10: Windows offline Tesseract OCR, platform labels, and unknown-path overwrite guard', () => {
   const fontBytes = loadBundledFontBytes();
 
   it('builds strictly local same-origin tesseract.js browser options with zero CDN URLs', () => {

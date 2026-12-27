@@ -1,8 +1,9 @@
 [package]
 name = "pdf-editor-mac"
-version = "0.1.0"
+version = "1.0.0"
+license = "AGPL-3.0-or-later"
 edition = "2021"
-description = "Offline macOS PDF editor powered by MuPDF WASM and Tauri 2"
+description = "Offline PDF editor for macOS and Windows, powered by MuPDF WASM and Tauri 2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

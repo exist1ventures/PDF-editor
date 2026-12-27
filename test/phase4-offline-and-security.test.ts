@@ -65,14 +65,23 @@ describe('Phase 4: Offline guarantee (0 internet), Tauri config, README license,
     expect(rustMain).toContain('원본 PDF 파일에는 덮어쓸 수 없습니다');
   });
 
-  it('documents AGPL-3.0 (mupdf), personal-use-only notice, and OCR comparison table in README.md', () => {
-    const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+  it('ships the AGPL-3.0 (mupdf) and Apache-2.0 (tesseract) texts and documents them', () => {
+    const readme = fs.readFileSync(path.join(ROOT, 'docs', 'DEVELOPMENT.md'), 'utf8');
     expect(readme).toContain('AGPL-3.0');
-    expect(readme).toContain('개인용, 외부 배포 없음');
+    for (const [file, title] of [['LICENSE', 'GNU AFFERO'], ['public/licenses/AGPL-3.0.txt', 'GNU AFFERO'], ['public/licenses/Apache-2.0.txt', 'Apache License']]) {
+      expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).toContain(title);
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).license).toBe('AGPL-3.0-or-later');
     expect(readme).toContain('com.exist1.pdfeditor');
     expect(readme).toContain('VNRecognizeTextRequest');
     expect(readme).toContain('tesseract.js');
     expect(readme).toContain('PaddleOCR');
+  });
+
+  it('builds the macOS OCR helper for the same minimum macOS as the app', () => {
+    const conf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.macos.conf.json'), 'utf8'));
+    const buildRs = fs.readFileSync(path.join(ROOT, 'src-tauri', 'build.rs'), 'utf8');
+    expect(buildRs).toContain(`apple-macos${conf.bundle.macOS.minimumSystemVersion}`);
   });
 
   it('contains zero external http:// or https:// fetch/network URLs in src/ and built dist/', () => {
