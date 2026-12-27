@@ -16,11 +16,9 @@ export function defaultEditedFileName(sourcePath: string): string {
 }
 
 export function defaultEditedFilePath(sourcePath: string): string {
-  const normalized = sourcePath.replace(/\\/g, '/');
-  const idx = normalized.lastIndexOf('/');
-  const fileName = defaultEditedFileName(normalized);
-  if (idx < 0) return fileName;
-  return `${normalized.slice(0, idx + 1)}${fileName}`;
+  // Keeps the separators as given: the Windows save dialog does not open a folder written with "/".
+  const folderEnd = Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1;
+  return `${sourcePath.slice(0, folderEnd)}${defaultEditedFileName(sourcePath)}`;
 }
 
 export function normalizePathForCompare(p: string): string {
