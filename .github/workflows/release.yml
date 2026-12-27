@@ -63,6 +63,8 @@ jobs:
       - name: Package for Windows
         if: runner.os == 'Windows'
         run: |
+          # The cache can bring back the installer of an earlier version.
+          rm -rf src-tauri/target/release/bundle
           npx tauri build --bundles nsis
           mkdir -p release
           cp src-tauri/target/release/bundle/nsis/*-setup.exe release/PDF-Editor-Windows-x64-setup.exe
