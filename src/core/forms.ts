@@ -41,9 +41,10 @@ function classifyWidget(widget: mupdf.PDFWidget): FormFieldKind {
   return 'other';
 }
 
+/** The widget's own state: a radio group shares one value, so the value says nothing about a single button. */
 function isWidgetChecked(widget: mupdf.PDFWidget): boolean {
-  const val = (widget.getValue() ?? '').trim();
-  return val.length > 0 && val !== 'Off';
+  const state = widget.getObject().get('AS');
+  return state.isName() && state.asName() !== 'Off';
 }
 
 function serializeWidget(widget: mupdf.PDFWidget): FormFieldInfo {
@@ -87,21 +88,23 @@ export function listFields(doc: mupdf.Document, pageIndex: number): FormFieldInf
 
 /**
  * Update a form field value (text, checkbox, radio, or choice) on a single PDF page.
+ * `field` is a name, or a position in listFields() where buttons of one radio group share a name.
  * Modifies the opened PDFDocument in place so subsequent saveToBuffer() persists the edits.
  */
 export function setField(
   doc: mupdf.Document,
   pageIndex: number,
-  fieldName: string,
+  field: string | number,
   value: string | boolean,
 ): FormFieldInfo {
   const page = loadPdfPage(doc, pageIndex);
   try {
     const widgets = page.getWidgets();
-    const target = widgets.find((w) => w.getName() === fieldName);
+    const target = typeof field === 'number' ? widgets[field] : widgets.find((w) => w.getName() === field);
     if (!target) {
-      throw new Error(`양식 필드를 찾을 수 없습니다: ${fieldName}`);
+      throw new Error(`양식 필드를 찾을 수 없습니다: ${field}`);
     }
+    const fieldName = target.getName();
     if (target.isReadOnly()) {
       throw new Error(`읽기 전용 양식 필드는 수정할 수 없습니다: ${fieldName}`);
     }

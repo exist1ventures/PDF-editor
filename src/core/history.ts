@@ -11,7 +11,7 @@ export interface HistoryEntry {
 export class DocumentHistory {
   private entries: HistoryEntry[];
   private cursor: number;
-  private saved: HistoryEntry;
+  private saved: HistoryEntry | null;
   private readonly maxEntries: number;
 
   constructor(initialBytes: Uint8Array, initialLabel = '원본 열기', maxEntries = 30) {
@@ -39,6 +39,11 @@ export class DocumentHistory {
 
   isUnsaved(): boolean {
     return this.entries[this.cursor] !== this.saved;
+  }
+
+  /** For a document that has no file yet, such as one made from pictures. */
+  markUnsaved(): void {
+    this.saved = null;
   }
 
   markSaved(): void {

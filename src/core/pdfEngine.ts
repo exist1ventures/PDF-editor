@@ -24,7 +24,12 @@ export type SupportedAnnotKind =
   | 'Stamp'
   | 'Ink'
   | 'Highlight'
+  | 'Underline'
+  | 'StrikeOut'
+  | 'Note'
   | 'Other';
+
+export type MarkupKind = 'Highlight' | 'Underline' | 'StrikeOut';
 
 export interface AnnotationRecord {
   index: number;
@@ -498,8 +503,11 @@ export class PdfEditorEngine {
     } else if (pdfType === 'Ink') {
       kind = 'Ink';
       strokes = annot.getInkList().map((s) => s.map((p) => [p[0], p[1]] as PointTuple));
-    } else if (pdfType === 'Highlight') {
-      kind = 'Highlight';
+    } else if (pdfType === 'Text') {
+      kind = 'Note';
+      contents = annot.getContents();
+    } else if (pdfType === 'Highlight' || pdfType === 'Underline' || pdfType === 'StrikeOut') {
+      kind = pdfType;
       quads = annot.getQuadPoints().map((q) => [...q] as QuadTuple);
     }
 
@@ -715,19 +723,49 @@ export class PdfEditorEngine {
 
   addHighlight(
     pageIndex: number,
-    opts: { quads: QuadTuple[]; color: RgbColor; opacity?: number },
+    opts: { quads: QuadTuple[]; color: RgbColor; opacity?: number; kind?: MarkupKind },
   ): AnnotationRecord {
     if (opts.quads.length === 0) {
       throw new Error('형광펜 영역이 비어 있습니다.');
     }
     const page = this.loadPage(pageIndex);
-    const annot = page.createAnnotation('Highlight');
+    const kind = opts.kind ?? 'Highlight';
+    const annot = page.createAnnotation(kind);
     annot.setColor(opts.color);
-    annot.setOpacity(opts.opacity ?? 0.45);
+    annot.setOpacity(opts.opacity ?? (kind === 'Highlight' ? 0.45 : 1));
     annot.setQuadPoints(opts.quads);
     annot.update();
     const list = this.listAnnotations(pageIndex);
     return list[list.length - 1];
+  }
+
+  addNote(pageIndex: number, at: PointTuple, text: string, color: RgbColor): AnnotationRecord {
+    const page = this.loadPage(pageIndex);
+    const annot = page.createAnnotation('Text');
+    annot.setRect([at[0], at[1], at[0] + 20, at[1] + 20]);
+    annot.setColor(color);
+    annot.setContents(text);
+    annot.update();
+    const list = this.listAnnotations(pageIndex);
+    return list[list.length - 1];
+  }
+
+  setNoteText(pageIndex: number, annotIndex: number, text: string): void {
+    const annot = this.loadPage(pageIndex).getAnnotations()[annotIndex];
+    if (annot?.getType() !== 'Text') throw new Error('메모를 찾을 수 없습니다.');
+    annot.setContents(text);
+    annot.update();
+  }
+
+  /** The text between two points in reading order, with the boxes it covers. */
+  selectText(pageIndex: number, start: PointTuple, end: PointTuple): { text: string; quads: QuadTuple[] } {
+    const stext = this.loadPage(pageIndex).toStructuredText('preserve-whitespace');
+    try {
+      const quads = stext.highlight(start, end, 2000).map((q) => [...q] as QuadTuple);
+      return { text: quads.length > 0 ? stext.copy(start, end).replace(/\u00a0/g, ' ') : '', quads };
+    } finally {
+      stext.destroy();
+    }
   }
 
   computeHighlightQuadsFromDrag(
@@ -772,7 +810,7 @@ export class PdfEditorEngine {
       const strokes = annot.getInkList().map((s) => s.map((p) => [p[0] + dx, p[1] + dy] as PointTuple));
       annot.setInkList(strokes);
       annot.update();
-    } else if (pdfType === 'Highlight') {
+    } else if (pdfType === 'Highlight' || pdfType === 'Underline' || pdfType === 'StrikeOut') {
       const quads = annot.getQuadPoints().map(
         (q) =>
           [

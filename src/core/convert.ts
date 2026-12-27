@@ -2,10 +2,12 @@ import * as mupdf from 'mupdf';
 
 const MIN_DPI = 18;
 const MAX_DPI = 600;
+/** The long side of A4 in points. */
+const MAX_PAGE_SIDE = 842;
 
 /**
  * Combine one or more raster images (PNG, JPEG, etc.) into a multi-page PDF.
- * Each page's size in PDF points matches the source image dimensions (1 px = 1 pt at 72 DPI).
+ * A page has its picture's shape: 1 px = 1 pt, with the long side at most that of A4 so photos make paper-sized pages.
  */
 export function imagesToPdf(images: ReadonlyArray<Uint8Array>): Uint8Array {
   if (!images || images.length === 0) {
@@ -29,8 +31,10 @@ export function imagesToPdf(images: ReadonlyArray<Uint8Array>): Uint8Array {
         if (width <= 0 || height <= 0) {
           throw new Error(`${i + 1}번째 이미지 크기가 올바르지 않습니다.`);
         }
-        const dev = writer.beginPage([0, 0, width, height]);
-        dev.fillImage(img, [width, 0, 0, height, 0, 0], 1);
+        const scale = Math.min(1, MAX_PAGE_SIDE / Math.max(width, height));
+        const [w, h] = [width * scale, height * scale];
+        const dev = writer.beginPage([0, 0, w, h]);
+        dev.fillImage(img, [w, 0, 0, h, 0, 0], 1);
         writer.endPage();
       } finally {
         img.destroy();

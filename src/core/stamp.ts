@@ -282,7 +282,6 @@ export function addWatermark(
 
   const doc = openPdfDocument(bytes);
   const pageCount = doc.countPages();
-  const fontSize = Math.max(8, Math.min(200, options.fontSize ?? 48));
   const color: RgbColor = options.color ?? [0.55, 0.55, 0.55];
   const opacity = options.opacity ?? 0.25;
   const angleDeg = options.angle ?? -45;
@@ -297,7 +296,7 @@ export function addWatermark(
 
   try {
     const fontRef = isCidFont ? doc.addFont(font) : doc.addSimpleFont(font, 'Latin');
-    const textWidth = measureTextWidth(font, cleanText, fontSize);
+    const unitWidth = measureTextWidth(font, cleanText, 1);
     const rad = (angleDeg * Math.PI) / 180;
     const cos = Math.cos(rad);
     const sin = Math.sin(rad);
@@ -306,6 +305,15 @@ export function addWatermark(
       const page = doc.loadPage(pageIndex);
       try {
         const bounds = page.getBounds();
+        // Unless a size is asked for, a long text gets smaller so that its slanted box fits the page.
+        const fit =
+          0.9 *
+          Math.min(
+            (bounds[2] - bounds[0]) / (unitWidth * Math.abs(cos) + 1.2 * Math.abs(sin)),
+            (bounds[3] - bounds[1]) / (unitWidth * Math.abs(sin) + 1.2 * Math.abs(cos)),
+          );
+        const fontSize = Math.max(8, Math.min(200, options.fontSize ?? Math.min(72, fit)));
+        const textWidth = unitWidth * fontSize;
         const cx = (bounds[0] + bounds[2]) / 2;
         const cy = (bounds[1] + bounds[3]) / 2;
         const displayX = cx - (textWidth / 2) * cos - fontSize * 0.32 * sin;

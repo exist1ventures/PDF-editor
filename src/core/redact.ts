@@ -60,8 +60,19 @@ export function redactAreas(
 
     const page = doc.loadPage(pageIndex);
     try {
-      for (const rawRect of rects) {
-        const rect = normalizeRect(rawRect);
+      const areas = rects.map(normalizeRect);
+      // applyRedactions leaves form values in the file, so a field under an area goes with its value.
+      for (const widget of page.getWidgets()) {
+        const [x0, y0, x1, y1] = widget.getBounds();
+        if (!areas.some((a) => x0 < a[2] && x1 > a[0] && y0 < a[3] && y1 > a[1])) continue;
+        for (let field = widget.getObject(); !field.isNull(); field = field.get('Parent')) {
+          for (const key of ['V', 'DV', 'RV']) field.delete(key);
+        }
+        widget.getObject().delete('AP');
+        doc.getTrailer().get('Root', 'AcroForm').delete('XFA');
+        page.deleteAnnotation(widget);
+      }
+      for (const rect of areas) {
         const annot = page.createAnnotation('Redact');
         annot.setRect(rect);
         annot.update();
