@@ -1,3 +1,4 @@
+import { addPageResource } from './resources';
 import * as mupdf from 'mupdf';
 import { measureTextWidth, type RgbColor } from './pdfEngine';
 
@@ -30,7 +31,6 @@ export interface WatermarkOptions {
   pageIndices?: number[];
 }
 
-let resourceSeq = 1;
 
 function hasNonAscii(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -70,15 +70,6 @@ function openPdfDocument(bytes: Uint8Array): mupdf.PDFDocument {
     throw new Error('올바른 PDF 문서가 아닙니다.');
   }
   return pdfDoc;
-}
-
-function ensureDict(doc: mupdf.PDFDocument, parent: mupdf.PDFObject, key: string): mupdf.PDFObject {
-  let dict = parent.get(key);
-  if (!dict || dict.isNull()) {
-    dict = doc.newDictionary();
-    parent.put(key, dict);
-  }
-  return dict;
 }
 
 function appendContentStream(doc: mupdf.PDFDocument, pageObj: mupdf.PDFObject, streamStr: string): void {
@@ -121,22 +112,16 @@ function drawTextOnPage(
   },
 ): void {
   const pageObj = page.getObject();
-  const resources = ensureDict(doc, pageObj, 'Resources');
-  const fontsDict = ensureDict(doc, resources, 'Font');
-  const seq = resourceSeq++;
-  const fontKey = `F_Stamp_${seq}`;
-  fontsDict.put(fontKey, fontRef);
+  const fontKey = addPageResource(doc, pageObj, 'Font', fontRef);
 
   const clampedOpacity = Math.max(0.02, Math.min(1, params.opacity));
   let gsCmd = '';
   if (clampedOpacity < 0.999) {
-    const gsDict = ensureDict(doc, resources, 'ExtGState');
-    const gsKey = `GS_Stamp_${seq}`;
     const gsObj = doc.newDictionary();
     gsObj.put('Type', doc.newName('ExtGState'));
     gsObj.put('ca', doc.newReal(clampedOpacity));
     gsObj.put('CA', doc.newReal(clampedOpacity));
-    gsDict.put(gsKey, doc.addObject(gsObj));
+    const gsKey = addPageResource(doc, pageObj, 'ExtGState', doc.addObject(gsObj));
     gsCmd = `/${gsKey} gs`;
   }
 

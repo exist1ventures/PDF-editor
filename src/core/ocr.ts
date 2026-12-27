@@ -1,3 +1,4 @@
+import { addPageResource } from './resources';
 import * as mupdf from 'mupdf';
 import { measureTextWidth, type PdfEditorEngine, type RectTuple } from './pdfEngine';
 
@@ -8,7 +9,6 @@ export interface OcrLine {
   confidence: number;
 }
 
-let ocrFontSeq = 1;
 
 /**
  * Embeds OCR-recognized lines as an invisible searchable/selectable PDF text layer
@@ -32,19 +32,7 @@ export function applyOcrInvisibleTextLayer(
   const fontRef = engine.doc.addFont(engine.font);
   const pageObj = page.getObject();
 
-  let resources = pageObj.get('Resources');
-  if (!resources || resources.isNull()) {
-    resources = engine.doc.newDictionary();
-    pageObj.put('Resources', resources);
-  }
-  let fontsDict = resources.get('Font');
-  if (!fontsDict || fontsDict.isNull()) {
-    fontsDict = engine.doc.newDictionary();
-    resources.put('Font', fontsDict);
-  }
-
-  const fontKey = `F_NotoOcr_${ocrFontSeq++}`;
-  fontsDict.put(fontKey, fontRef);
+  const fontKey = addPageResource(engine.doc, pageObj, 'Font', fontRef);
 
   const inv = mupdf.Matrix.invert(page.getTransform());
   const a = inv[0];

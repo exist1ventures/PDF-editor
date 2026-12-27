@@ -1,5 +1,5 @@
 import * as mupdf from 'mupdf';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createSampleFixturePdf, loadBundledFontBytes } from '../scripts/generate-test-pdf';
 import { PdfEditorEngine } from '../src/core/pdfEngine';
 import { compress } from '../src/core/secure';
@@ -10,7 +10,7 @@ const FONT = loadBundledFontBytes();
 const mark = (bytes: Uint8Array, text: string) => addWatermark(bytes, text, { fontBytes: FONT, fontSize: 20 });
 
 /** Pixels in a box around the first match: text extraction can be right while the drawn glyphs are wrong. */
-function ink(bytes: Uint8Array, text: string): Uint8Array {
+function ink(bytes: Uint8Array, text: string): Uint8ClampedArray {
   const page = mupdf.Document.openDocument(bytes.slice(), 'application/pdf').loadPage(0);
   const [q] = page.search(text, 'ignore-case')[0];
   const [x0, y0, x1, y1] = [q[0] - 2, q[1] - 2, q[6] + 2, q[7] + 2];
@@ -45,4 +45,60 @@ describe('Korean text added earlier stays readable', () => {
       expect(ink(after, '원래 한글')).toEqual(ink(before, '원래 한글'));
     });
   }
+});
+
+/** Fresh copies of the modules, as after quitting and opening the app again. */
+async function restarted() {
+  vi.resetModules();
+  const [stamp, textEdit, engine, ocr] = await Promise.all([
+    import('../src/core/stamp'),
+    import('../src/core/textEdit'),
+    import('../src/core/pdfEngine'),
+    import('../src/core/ocr'),
+  ]);
+  const open = (bytes: Uint8Array) => engine.PdfEditorEngine.open(bytes, FONT);
+  return {
+    mark: (b: Uint8Array, text: string) => stamp.addWatermark(b, text, { fontBytes: FONT, fontSize: 20, angle: 0 }),
+    number: (b: Uint8Array) => stamp.addPageNumbers(b),
+    edit: (b: Uint8Array, line: number, text: string) => {
+      const e = open(b);
+      textEdit.replaceTextLine(e, 0, textEdit.extractTextLines(e, 0)[line], text);
+      return e.exportBytes();
+    },
+    scan: (b: Uint8Array, text: string) => {
+      const e = open(b);
+      ocr.applyOcrInvisibleTextLayer(e, 0, [{ text, confidence: 1, bbox: [0.1, 0.9, 0.4, 0.93] }]);
+      return e.exportBytes();
+    },
+  };
+}
+
+describe('a file saved by this app, changed again after a restart', () => {
+  it('keeps the first watermark when page numbers in another font follow', async () => {
+    const before = (await restarted()).mark(createSampleFixturePdf(FONT), '대외비');
+    const after = (await restarted()).number(before);
+    expect(ink(after, '대외비')).toEqual(ink(before, '대외비'));
+  });
+
+  it('keeps the first edited line', async () => {
+    const before = (await restarted()).edit(createSampleFixturePdf(FONT), 2, '고친 문장');
+    const after = (await restarted()).edit(before, 0, '새 제목');
+    expect(ink(after, '고친 문장')).toEqual(ink(before, '고친 문장'));
+  });
+
+  it('keeps the text found in a scan', async () => {
+    const before = (await restarted()).scan(createSampleFixturePdf(FONT), '스캔 글자');
+    const after = (await restarted()).scan(before, '다른 줄');
+    const page = mupdf.Document.openDocument(after, 'application/pdf').loadPage(0);
+    expect(page.search('스캔 글자', 'ignore-case')).toHaveLength(1);
+  });
+});
+
+it('a page that takes its fonts from the page tree keeps them', () => {
+  const doc = new mupdf.PDFDocument(createSampleFixturePdf(FONT));
+  const page = doc.findPage(0);
+  page.get('Parent').put('Resources', page.get('Resources'));
+  page.delete('Resources');
+  const before = doc.saveToBuffer('').asUint8Array().slice();
+  expect(ink(mark(before, '초안'), '원래 한글')).toEqual(ink(before, '원래 한글'));
 });

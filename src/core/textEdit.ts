@@ -1,3 +1,4 @@
+import { addPageResource } from './resources';
 import * as mupdf from 'mupdf';
 import {
   measureTextWidth,
@@ -108,7 +109,6 @@ export function findTextLineAtPoint(
   return null;
 }
 
-let fontResourceSeq = 1;
 
 export function replaceTextLine(
   engine: PdfEditorEngine,
@@ -164,19 +164,7 @@ export function replaceTextLine(
     const fontRef = engine.doc.addFont(engine.font);
     const pageObj = page.getObject();
 
-    let resources = pageObj.get('Resources');
-    if (!resources || resources.isNull()) {
-      resources = engine.doc.newDictionary();
-      pageObj.put('Resources', resources);
-    }
-    let fontsDict = resources.get('Font');
-    if (!fontsDict || fontsDict.isNull()) {
-      fontsDict = engine.doc.newDictionary();
-      resources.put('Font', fontsDict);
-    }
-
-    const fontKey = `F_NotoEdit_${fontResourceSeq++}`;
-    fontsDict.put(fontKey, fontRef);
+    const fontKey = addPageResource(engine.doc, pageObj, 'Font', fontRef);
 
     let hex = '';
     for (const ch of cleanText) {
