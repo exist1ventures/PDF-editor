@@ -6,6 +6,8 @@ import {
   NO_DOCUMENT_IMAGE_DROP_MESSAGE,
   URL_ONLY_DROP_MESSAGE,
 } from './core/dropImage';
+import { imagesToPdf, pageToPng } from './core/convert';
+import { listFields, setField, type FormFieldInfo } from './core/forms';
 import { DocumentHistory } from './core/history';
 import { SCANNED_PAGE_GUIDE } from './core/limits';
 import { applyOcrAsEditableBoxes, applyOcrInvisibleTextLayer, type OcrLine } from './core/ocr';
@@ -17,6 +19,7 @@ import {
   reorderPage,
   rotatePageBy90,
 } from './core/pageOps';
+import { pageLinks, readOutline, type OutlineEntry, type PageLink } from './core/outline';
 import { pageIndexFromScroll } from './core/pageScroll';
 import { insertPastedImage } from './core/pasteImage';
 import {
@@ -24,12 +27,17 @@ import {
   PdfEditorEngine,
   rgbToHex,
   type AnnotationRecord,
+  type MarkupKind,
   type PointTuple,
   type RectTuple,
   type RgbColor,
 } from './core/pdfEngine';
 import type { RichTextDoc } from './core/richText';
 import { defaultEditedFilePath } from './core/saveGuard';
+import { redactAreas } from './core/redact';
+import { searchDocument, type SearchHit } from './core/search';
+import { compress, saveWithPassword } from './core/secure';
+import { addPageNumbers, addWatermark } from './core/stamp';
 import { addRecentFile, parseRecentFiles } from './core/recentFiles';
 import { extractTextLines, replaceTextLine, type TextLineInfo } from './core/textEdit';
 import { PasswordRequiredError, unlockPdf } from './core/unlockPdf';
@@ -42,6 +50,7 @@ import {
   openPdfByPath,
   pickAndOpenPdf,
   pickImageFile,
+  pickImageFiles,
   readDroppedFile,
   reportUnsaved,
   runOfflineOcr,
@@ -69,20 +78,26 @@ import {
   IconPrint,
   IconRedo,
   IconSave,
+  IconSearch,
   IconSelect,
   IconSquare,
   IconText,
   IconUndo,
 } from './components/Icons';
 import { LimitsModal } from './components/LimitsModal';
+import { MoreMenu } from './components/MoreMenu';
 import {
   PageCanvas,
   PagePreview,
   type CropRequest,
   type EditorTool,
   type QuickTextSeed,
+  type SearchMarks,
+  type TextSelection,
 } from './components/PageCanvas';
 import { PrintSheets } from './components/PrintSheets';
+import { SearchBar } from './components/SearchBar';
+import { ToolDialog, type ToolDialogKind } from './components/ToolDialog';
 import { ThumbnailSidebar, type ThumbnailEntry } from './components/ThumbnailSidebar';
 
 const COLOR_SWATCHES = ['#111111', '#c62828', '#1d4ed8', '#15803d', '#eab308', '#6b7280'];
@@ -90,6 +105,12 @@ const BORDER_WIDTHS = [1, 2, 3, 5];
 const FONT_SIZES = [11, 14, 18, 24, 32];
 const ZOOM_STEPS = [50, 75, 100, 125, 150, 200, 300];
 const RECENT_KEY = 'recent-files';
+const MARKUP: Record<MarkupKind, { label: string; hex: string }> = {
+  Highlight: { label: '형광펜', hex: '#eab308' },
+  Underline: { label: '밑줄', hex: '#c62828' },
+  StrikeOut: { label: '취소선', hex: '#c62828' },
+};
+const MARKUP_KINDS = Object.keys(MARKUP) as MarkupKind[];
 
 interface ToastState {
   message: string;
@@ -121,6 +142,24 @@ async function blobToSupportedImageBytes(blob: Blob): Promise<Uint8Array> {
   const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
   if (!pngBlob) throw new Error('클립보드 이미지를 PNG로 변환하지 못했습니다.');
   return new Uint8Array(await pngBlob.arrayBuffer());
+}
+
+/** Phone photos store which way is up beside the pixels, and a PDF ignores that. Drawing the photo applies it. */
+async function uprightImage(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
+  const bitmap = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/jpeg' }));
+  const canvas = document.createElement('canvas');
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  if (!blob) throw new Error('사진을 읽지 못했습니다.');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function formatSize(bytes: number): string {
+  return bytes < 1_000_000 ? `${Math.max(1, Math.round(bytes / 1000))}KB` : `${(bytes / 1_000_000).toFixed(1)}MB`;
 }
 
 export function App() {
@@ -169,6 +208,19 @@ export function App() {
 
   const [hasSeenTextEditNotice, setHasSeenTextEditNotice] = useState(false);
   const [modalMode, setModalMode] = useState<'first-use' | 'help' | null>(null);
+  const [links, setLinks] = useState<PageLink[]>([]);
+  const [fields, setFields] = useState<FormFieldInfo[]>([]);
+  const [outline, setOutline] = useState<OutlineEntry[]>([]);
+  const [textSelection, setTextSelection] = useState<TextSelection | null>(null);
+  const [markupKind, setMarkupKind] = useState<MarkupKind>('Highlight');
+  const [toolDialog, setToolDialog] = useState<ToolDialogKind | null>(null);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -262,6 +314,9 @@ export function App() {
     const lines = extractTextLines(eng, safeIdx);
     setTextLines(lines);
     setIsCurrentScanned(lines.length === 0);
+    setLinks(pageLinks(eng.doc, safeIdx));
+    setFields(listFields(eng.doc, safeIdx));
+    setTextSelection(null);
     setSelectedAnnotIndex(null);
     setRevision((r) => r + 1);
   }, []);
@@ -281,6 +336,7 @@ export function App() {
       });
     }
     setThumbnails(list);
+    setOutline(readOutline(eng.doc));
   }, []);
 
   const syncHistoryFlags = useCallback(() => {
@@ -404,18 +460,26 @@ export function App() {
     scroller.querySelector(`[data-page-index="${currentPage}"]`)?.scrollIntoView({ block: 'start' });
   }, [currentPage, zoom]);
 
-  const saveDocument = useCallback(async (): Promise<boolean> => {
+  /** `other` saves a changed copy, such as one with a password, in place of the document as it is. */
+  const saveDocument = useCallback(async (other?: { bytes: Uint8Array; suffix: string; title: string; done: string }): Promise<boolean> => {
     // Leaving the open text box puts its text into the document before it is written.
     (document.activeElement as HTMLElement | null)?.blur();
     const eng = engineRef.current;
     if (!eng) return false;
     try {
-      const bytes = eng.exportBytes();
-      const savedPath = await savePdfAsDialog(bytes, sourcePath, undefined, '다른 이름으로 저장', fileName);
+      const suggested =
+        other && defaultEditedFilePath(sourcePath ?? fileName ?? '문서.pdf').replace(/-편집\.pdf$/i, `${other.suffix}.pdf`);
+      const savedPath = await savePdfAsDialog(
+        other?.bytes ?? eng.exportBytes(),
+        sourcePath,
+        suggested,
+        other?.title ?? '다른 이름으로 저장',
+        fileName,
+      );
       if (!savedPath) return false;
       historyRef.current?.markSaved();
       syncHistoryFlags();
-      showToast(`저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
+      showToast(other?.done ?? `저장 완료: ${savedPath.replace(/\\/g, '/').split('/').pop()}`);
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : '저장에 실패했습니다.', 'error');
@@ -431,8 +495,13 @@ export function App() {
     return answer === 'save' ? saveDocument() : answer === 'discard';
   }, [askUser, fileName, saveDocument]);
 
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchHits(null);
+  }, []);
+
   const loadDocumentBytes = useCallback(
-    async (lockedBytes: Uint8Array, path: string | null, name: string) => {
+    async (lockedBytes: Uint8Array, path: string | null, name: string, isNew = false) => {
       try {
         const bytes = await unlockWithPrompt(lockedBytes, name);
         if (!bytes) return;
@@ -445,6 +514,8 @@ export function App() {
         engineRef.current?.destroy();
         engineRef.current = nextEng;
         historyRef.current = new DocumentHistory(bytes, '원본 열기');
+        if (isNew) historyRef.current.markUnsaved();
+        closeSearch();
         docSessionRef.current += 1;
         ocrAttemptedRef.current.clear();
         setLastOcrLines(null);
@@ -468,6 +539,7 @@ export function App() {
       }
     },
     [
+      closeSearch,
       ensureFontsLoaded,
       rebuildThumbnails,
       settleUnsaved,
@@ -552,6 +624,13 @@ export function App() {
     [currentPage, syncPageView],
   );
 
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const goToPageRef = useRef(goToPage);
+  goToPageRef.current = goToPage;
+
   useEffect(() => reportUnsaved(hasUnsaved || isInlineEditing), [hasUnsaved, isInlineEditing]);
 
   useEffect(() => {
@@ -559,43 +638,218 @@ export function App() {
     return () => void subscription.then((unlisten) => unlisten());
   }, [settleUnsaved]);
 
+  /** Swaps the open document for these bytes, staying near the same page. */
+  const showBytes = useCallback(
+    async (bytes: Uint8Array) => {
+      const fonts = await ensureFontsLoaded();
+      const next = PdfEditorEngine.open(bytes, fonts.regular, fonts.extra);
+      engineRef.current?.destroy();
+      engineRef.current = next;
+      rebuildThumbnails(next);
+      syncPageView(next, Math.min(currentPage, next.getPageCount() - 1));
+      syncHistoryFlags();
+    },
+    [currentPage, ensureFontsLoaded, rebuildThumbnails, syncHistoryFlags, syncPageView],
+  );
+
   const handleUndo = useCallback(async () => {
-    const hist = historyRef.current;
-    if (!hist || !hist.canUndo()) return;
-    const prevBytes = hist.undo();
+    const prevBytes = historyRef.current?.undo();
     if (!prevBytes) return;
     try {
-      const fonts = await ensureFontsLoaded();
-      const restored = PdfEditorEngine.open(prevBytes, fonts.regular, fonts.extra);
-      engineRef.current?.destroy();
-      engineRef.current = restored;
-      const nextPage = Math.min(currentPage, restored.getPageCount() - 1);
-      rebuildThumbnails(restored);
-      syncPageView(restored, nextPage);
-      syncHistoryFlags();
+      await showBytes(prevBytes);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '실행 취소에 실패했습니다.', 'error');
     }
-  }, [currentPage, ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
+  }, [showBytes, showToast]);
 
   const handleRedo = useCallback(async () => {
-    const hist = historyRef.current;
-    if (!hist || !hist.canRedo()) return;
-    const nextBytes = hist.redo();
+    const nextBytes = historyRef.current?.redo();
     if (!nextBytes) return;
     try {
-      const fonts = await ensureFontsLoaded();
-      const restored = PdfEditorEngine.open(nextBytes, fonts.regular, fonts.extra);
-      engineRef.current?.destroy();
-      engineRef.current = restored;
-      const nextPage = Math.min(currentPage, restored.getPageCount() - 1);
-      rebuildThumbnails(restored);
-      syncPageView(restored, nextPage);
-      syncHistoryFlags();
+      await showBytes(nextBytes);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '다시 실행에 실패했습니다.', 'error');
     }
-  }, [currentPage, ensureFontsLoaded, rebuildThumbnails, showToast, syncHistoryFlags, syncPageView]);
+  }, [showBytes, showToast]);
+
+  /** Runs a tool that turns the whole file into a new one, as one undoable step. */
+  const rewriteDocument = async (label: string, done: string, rewrite: (bytes: Uint8Array) => Uint8Array) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    try {
+      const next = rewrite(eng.exportBytes());
+      historyRef.current?.push(next, label);
+      await showBytes(next);
+      showToast(`${done} ${platformLabels.undoShortcut}로 되돌릴 수 있습니다.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `${label}에 실패했습니다.`, 'error');
+    }
+  };
+
+  const copyText = useCallback(
+    async (text: string, done: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(done);
+      } catch {
+        showToast('복사하지 못했습니다.', 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const markSelection = (kind: MarkupKind) => {
+    const eng = engineRef.current;
+    if (!eng || !textSelection) return;
+    eng.addHighlight(currentPage, { quads: textSelection.quads, color: hexToRgb(MARKUP[kind].hex), kind });
+    commitChange(`${MARKUP[kind].label} 추가`, currentPage, false);
+  };
+
+  const handleMakeFromImages = async () => {
+    try {
+      const picked = await pickImageFiles();
+      if (picked.length === 0) return;
+      const upright = await Promise.all(picked.map(uprightImage));
+      await loadDocumentBytes(imagesToPdf(upright), null, '그림.pdf', true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '그림으로 PDF를 만들지 못했습니다.', 'error');
+    }
+  };
+
+  const handleSavePageImage = async () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    try {
+      const saved = await savePdfAsDialog(
+        pageToPng(eng.doc, currentPage, 200),
+        sourcePath,
+        defaultEditedFilePath(sourcePath ?? fileName ?? '문서.pdf').replace(/-편집\.pdf$/i, `-${currentPage + 1}쪽.png`),
+        '이 쪽을 그림으로 저장',
+        fileName,
+        { name: 'PNG 그림', extension: 'png', mime: 'image/png' },
+      );
+      if (saved) showToast(`${currentPage + 1}쪽을 그림으로 저장했습니다.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '그림으로 저장하지 못했습니다.', 'error');
+    }
+  };
+
+  const handleSaveSmaller = async () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    showToast('용량을 줄이는 중입니다.');
+    await new Promise((resolve) => window.setTimeout(resolve, 30));
+    try {
+      const before = eng.exportBytes();
+      const after = compress(before);
+      if (after.length >= before.length * 0.98) {
+        showToast('이미 충분히 작아 더 줄일 것이 없습니다.');
+        return;
+      }
+      await saveDocument({
+        bytes: after,
+        suffix: '-작게',
+        title: '용량 줄여 저장',
+        done: `${formatSize(before.length)}에서 ${formatSize(after.length)}로 줄여 저장했습니다.`,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '용량을 줄이지 못했습니다.', 'error');
+    }
+  };
+
+  const handleProtect = async (password: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    try {
+      await saveDocument({
+        bytes: saveWithPassword(eng.exportBytes(), password),
+        suffix: '-암호',
+        title: '암호 걸어 저장',
+        done: '암호를 건 새 파일을 저장했습니다.',
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '암호를 걸지 못했습니다.', 'error');
+    }
+  };
+
+  const handleSignature = async (dataUrl: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    try {
+      const bytes = base64ToUint8(dataUrl.slice(dataUrl.indexOf(',') + 1));
+      const size = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/png' }));
+      const scale = Math.min(150 / size.width, 80 / size.height);
+      const [w, h] = [size.width * scale, size.height * scale];
+      const [cx, cy] = getVisiblePageCenter(eng, currentPage);
+      const created = eng.addImageStamp(currentPage, {
+        rect: [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2],
+        imageBytes: bytes,
+      });
+      commitChange('서명 넣기', currentPage, false, created.index);
+      setTool('select');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '서명을 넣지 못했습니다.', 'error');
+    }
+  };
+
+  // Search waits for a short pause in typing. Thumbnails change with every edit, so results follow the document.
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!searchOpen || !eng) return;
+    setSearchHits(null);
+    const timer = window.setTimeout(() => {
+      const hits = searchDocument(eng.doc, searchQuery);
+      setSearchHits(hits);
+      setSearchIndex(Math.max(0, hits.findIndex((hit) => hit.pageIndex >= currentPageRef.current)));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchOpen, searchQuery, thumbnails]);
+
+  const currentHit = searchHits?.[searchIndex] ?? null;
+
+  useEffect(() => {
+    if (currentHit) goToPageRef.current(currentHit.pageIndex);
+  }, [currentHit]);
+
+  // After the page is in view, bring the result itself to the middle.
+  useEffect(() => {
+    const scroller = stageScrollRef.current;
+    const page = currentHit && scroller?.querySelector(`[data-page-index="${currentHit.pageIndex}"]`);
+    if (!scroller || !page) return;
+    const y = page.getBoundingClientRect().top + currentHit.quads[0][1] * zoomRef.current;
+    scroller.scrollBy(0, y - scroller.getBoundingClientRect().top - scroller.clientHeight / 2);
+  }, [currentHit]);
+
+  const stepSearch = useCallback(
+    (delta: 1 | -1) => {
+      const count = searchHits?.length ?? 0;
+      if (count > 0) setSearchIndex((i) => (i + delta + count) % count);
+    },
+    [searchHits],
+  );
+
+  const searchMarksOf = (pageIndex: number): SearchMarks => ({
+    all: (searchHits ?? []).filter((hit) => hit.pageIndex === pageIndex).flatMap((hit) => hit.quads),
+    current: currentHit?.pageIndex === pageIndex ? currentHit.quads : [],
+  });
+
+  // The Edit menu's copy command reaches the page as these events, not as a key.
+  useEffect(() => {
+    if (!textSelection) return;
+    const allow = (e: Event) => e.preventDefault();
+    const onCopy = (e: ClipboardEvent) => {
+      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable]')) return;
+      e.preventDefault();
+      e.clipboardData?.setData('text/plain', textSelection.text);
+      showToast('고른 글자를 복사했습니다.');
+    };
+    document.addEventListener('beforecopy', allow);
+    document.addEventListener('copy', onCopy);
+    return () => {
+      document.removeEventListener('beforecopy', allow);
+      document.removeEventListener('copy', onCopy);
+    };
+  }, [showToast, textSelection]);
 
   const handleDeleteSelectedAnnot = useCallback(() => {
     const eng = engineRef.current;
@@ -894,7 +1148,7 @@ export function App() {
   // Global keyboard shortcuts + type-anywhere quick text box
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (askRef.current) return;
+      if (askRef.current || toolDialog) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
         isInlineEditing ||
@@ -925,6 +1179,17 @@ export function App() {
       if (meta && !e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         void handlePrint();
+        return;
+      }
+      if (meta && !e.shiftKey && e.key.toLowerCase() === 'f' && engineRef.current) {
+        e.preventDefault();
+        setSearchOpen(true);
+        searchInputRef.current?.select();
+        return;
+      }
+      if (meta && e.key.toLowerCase() === 'g' && searchOpen) {
+        e.preventDefault();
+        stepSearch(e.shiftKey ? -1 : 1);
         return;
       }
       if (meta && ['=', '+', '-', '0'].includes(e.key)) {
@@ -977,8 +1242,14 @@ export function App() {
         handleDeleteSelectedAnnot();
         return;
       }
+      if (meta && e.key.toLowerCase() === 'c' && textSelection) {
+        void copyText(textSelection.text, '고른 글자를 복사했습니다.');
+        return;
+      }
       if (e.key === 'Escape') {
         setSelectedAnnotIndex(null);
+        setTextSelection(null);
+        closeSearch();
         setModalMode(null);
         return;
       }
@@ -1007,6 +1278,8 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    closeSearch,
+    copyText,
     currentPage,
     getVisiblePageCenter,
     goToPage,
@@ -1019,8 +1292,12 @@ export function App() {
     handleUndo,
     isInlineEditing,
     modalMode,
+    searchOpen,
     selectedAnnotIndex,
+    stepSearch,
+    textSelection,
     tool,
+    toolDialog,
   ]);
 
   const handleSelectTool = async (next: EditorTool) => {
@@ -1042,8 +1319,8 @@ export function App() {
     }
 
     if (next === 'highlight') {
-      setActiveHex('#eab308');
-    } else if (tool === 'highlight' && activeHex === '#eab308') {
+      setActiveHex(MARKUP[markupKind].hex);
+    } else if (tool === 'highlight' && activeHex === MARKUP[markupKind].hex) {
       setActiveHex('#111111');
     }
 
@@ -1051,6 +1328,7 @@ export function App() {
       setHasSeenTextEditNotice(true);
       setModalMode('first-use');
     }
+    setTextSelection(null);
     setTool(next);
   };
 
@@ -1087,15 +1365,10 @@ export function App() {
     }
   };
 
-  const showPropertyBar =
-    engineRef.current !== null &&
-    !isInlineEditing &&
-    (selectedAnnot !== null ||
-      tool === 'square' ||
-      tool === 'line' ||
-      tool === 'arrow' ||
-      tool === 'ink' ||
-      tool === 'highlight');
+  // The bar itself always stays: if it came and went, the page would jump under the pointer in the middle of a drag.
+  const barInUse = !isInlineEditing;
+  const showColors =
+    barInUse && !textSelection && (selectedAnnot !== null || ['square', 'line', 'arrow', 'ink', 'highlight'].includes(tool));
 
   const eng = engineRef.current;
 
@@ -1210,7 +1483,7 @@ export function App() {
             className={`tool-btn${tool === 'highlight' ? ' active' : ''}`}
             disabled={!eng}
             onClick={() => handleSelectTool('highlight')}
-            title="글자 위 드래그 형광펜"
+            title="글자 위를 끌어 형광펜·밑줄·취소선"
           >
             <IconHighlight />
             <span>형광펜</span>
@@ -1228,6 +1501,20 @@ export function App() {
             <IconEditText />
             <span>글자 고치기</span>
           </button>
+          <MoreMenu
+            activeLabel={tool === 'note' ? '메모' : tool === 'redact' ? '가리기' : null}
+            items={[
+              { label: '메모', disabled: !eng, onPick: () => void handleSelectTool('note') },
+              { label: '가리기 (글자까지 지움)', disabled: !eng, onPick: () => void handleSelectTool('redact') },
+              { label: '서명…', disabled: !eng, onPick: () => setToolDialog('signature') },
+              { label: '쪽 번호…', disabled: !eng, startsGroup: true, onPick: () => setToolDialog('numbers') },
+              { label: '워터마크…', disabled: !eng, onPick: () => setToolDialog('watermark') },
+              { label: '암호 걸어 저장…', disabled: !eng, startsGroup: true, onPick: () => setToolDialog('protect') },
+              { label: '용량 줄여 저장…', disabled: !eng, onPick: () => void handleSaveSmaller() },
+              { label: '이 쪽을 그림으로 저장…', disabled: !eng, onPick: () => void handleSavePageImage() },
+              { label: '그림으로 PDF 만들기…', startsGroup: true, onPick: () => void handleMakeFromImages() },
+            ]}
+          />
         </div>
 
         <div className="toolbar-group">
@@ -1250,6 +1537,17 @@ export function App() {
             aria-label="다시 실행"
           >
             <IconRedo />
+          </button>
+          <button
+            type="button"
+            className="tool-btn icon-only"
+            disabled={!eng}
+            onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+            aria-pressed={searchOpen}
+            title={`찾기 (${platformLabels.searchShortcut})`}
+            aria-label="찾기"
+          >
+            <IconSearch />
           </button>
 
           <div className="toolbar-sep" />
@@ -1336,8 +1634,50 @@ export function App() {
         </div>
       </header>
 
-      {showPropertyBar && (
+      {eng && (
         <div className="property-bar">
+          {barInUse && textSelection && (
+            <div className="prop-group">
+              <span>고른 글자</span>
+              <button
+                type="button"
+                className="tool-btn outline"
+                title={platformLabels.copyShortcut}
+                onClick={() => void copyText(textSelection.text, '고른 글자를 복사했습니다.')}
+              >
+                복사
+              </button>
+              {MARKUP_KINDS.map((kind) => (
+                <button key={kind} type="button" className="tool-btn" onClick={() => markSelection(kind)}>
+                  {MARKUP[kind].label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {barInUse && tool === 'redact' && <span>지울 곳을 끌어서 고르세요. 그 자리의 글자와 그림이 파일에서 지워집니다.</span>}
+          {barInUse && tool === 'note' && !selectedAnnot && <span>메모를 붙일 곳을 누르세요.</span>}
+
+          {barInUse && tool === 'highlight' && !selectedAnnot && (
+            <div className="prop-group" role="group" aria-label="표시 종류">
+              {MARKUP_KINDS.map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`format-btn${markupKind === kind ? ' active' : ''}`}
+                  aria-pressed={markupKind === kind}
+                  onClick={() => {
+                    setMarkupKind(kind);
+                    setActiveHex(MARKUP[kind].hex);
+                  }}
+                >
+                  {MARKUP[kind].label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {showColors && (
           <div className="prop-group">
             <span>색</span>
             <div className="swatch-row">
@@ -1356,12 +1696,11 @@ export function App() {
               })}
             </div>
           </div>
+          )}
 
-          {(tool === 'square' ||
-            tool === 'line' ||
-            tool === 'arrow' ||
-            tool === 'ink' ||
-            (selectedAnnot && ['Square', 'Line', 'Arrow', 'Ink'].includes(selectedAnnot.kind))) && (
+          {showColors &&
+            (['square', 'line', 'arrow', 'ink'].includes(tool) ||
+              (selectedAnnot && ['Square', 'Line', 'Arrow', 'Ink'].includes(selectedAnnot.kind))) && (
             <div className="prop-group">
               <span>굵기</span>
               <select
@@ -1378,7 +1717,7 @@ export function App() {
             </div>
           )}
 
-          {selectedAnnot?.kind === 'FreeText' && (
+          {barInUse && selectedAnnot?.kind === 'FreeText' && (
             <div className="prop-group">
               <span>크기</span>
               <select
@@ -1395,7 +1734,7 @@ export function App() {
             </div>
           )}
 
-          {selectedAnnot?.isImageStamp && selectedAnnotIndex !== null && (
+          {barInUse && selectedAnnot?.isImageStamp && selectedAnnotIndex !== null && (
             <button
               type="button"
               className="tool-btn outline"
@@ -1406,7 +1745,7 @@ export function App() {
             </button>
           )}
 
-          {selectedAnnotIndex !== null && (
+          {barInUse && selectedAnnotIndex !== null && (
             <button
               type="button"
               className="tool-btn danger"
@@ -1446,6 +1785,9 @@ export function App() {
               >
                 안내 보기
               </button>
+              <button type="button" className="tool-btn" onClick={() => void handleMakeFromImages()}>
+                그림으로 PDF 만들기
+              </button>
             </div>
             {recentFiles.length > 0 && (
               <section className="recent-files" aria-labelledby="recent-title">
@@ -1479,6 +1821,7 @@ export function App() {
         <div className="workspace">
           <ThumbnailSidebar
             thumbnails={thumbnails}
+            outline={outline}
             currentPage={currentPage}
             selectedPages={selectedPages}
             onSelectPage={(idx) => {
@@ -1554,6 +1897,18 @@ export function App() {
           />
 
           <main className="stage-wrap">
+            {searchOpen && (
+              <SearchBar
+                inputRef={searchInputRef}
+                query={searchQuery}
+                count={searchHits?.length ?? null}
+                index={searchIndex}
+                emptyHint={isCurrentScanned ? '없음 · 스캔한 쪽은 글자 인식 뒤에 찾을 수 있습니다' : '찾는 글자가 없습니다'}
+                onQueryChange={setSearchQuery}
+                onStep={stepSearch}
+                onClose={closeSearch}
+              />
+            )}
             {ocrBusy && (
               <div className="ocr-status-bar" role="status">
                 <span>{platformLabels.ocrRunningMessage}</span>
@@ -1622,6 +1977,7 @@ export function App() {
                       zoom={zoom}
                       width={Math.round(thumb.width * zoom)}
                       height={Math.round(thumb.height * zoom)}
+                      searchMarks={searchMarksOf(thumb.index)}
                     />
                   ) : (
               <PageCanvas
@@ -1636,6 +1992,10 @@ export function App() {
                 annotations={annotations}
                 selectedAnnotIndex={selectedAnnotIndex}
                 textLines={textLines}
+                links={links}
+                fields={fields}
+                textSelection={textSelection}
+                searchMarks={searchMarksOf(currentPage)}
                 quickTextSeed={quickTextSeed}
                 cropRequest={cropRequest}
                 isDropHighlighted={isPageDropActive}
@@ -1704,9 +2064,9 @@ export function App() {
                   eng.addHighlight(currentPage, {
                     quads,
                     color: activeColor,
-                    opacity: 0.45,
+                    kind: markupKind,
                   });
-                  commitChange('형광펜 추가', currentPage, false);
+                  commitChange(`${MARKUP[markupKind].label} 추가`, currentPage, false);
                 }}
                 onMoveAnnot={(annotIndex, dx, dy) => {
                   eng.moveAnnotation(currentPage, annotIndex, dx, dy);
@@ -1726,6 +2086,31 @@ export function App() {
                     commitChange('그림 자르기', currentPage, false, annotIndex);
                   } catch (err) {
                     showToast(err instanceof Error ? err.message : '그림 자르기 실패', 'error');
+                  }
+                }}
+                onSelectText={setTextSelection}
+                onFollowLink={(link) => {
+                  if ('url' in link) void copyText(link.url, `링크 주소를 복사했습니다: ${link.url}`);
+                  else goToPage(link.pageIndex);
+                }}
+                onAddNote={(at, text) => {
+                  eng.addNote(currentPage, at, text, hexToRgb('#eab308'));
+                  commitChange('메모 추가', currentPage, false);
+                  setTool('select');
+                }}
+                onSetNoteText={(annotIndex, text) => {
+                  eng.setNoteText(currentPage, annotIndex, text);
+                  commitChange('메모 고치기', currentPage, false);
+                }}
+                onRedact={(rect) =>
+                  void rewriteDocument('가리기', '글자까지 지웠습니다.', (bytes) => redactAreas(bytes, currentPage, [rect]))
+                }
+                onSetField={(index, value) => {
+                  try {
+                    setField(eng.doc, currentPage, index, value);
+                    commitChange('양식 채우기', currentPage, false);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '양식을 채우지 못했습니다.', 'error');
                   }
                 }}
                 onReplaceTextLine={(line, newText) => {
@@ -1750,6 +2135,23 @@ export function App() {
             </div>
           </main>
         </div>
+      )}
+
+      {toolDialog && (
+        <ToolDialog
+          kind={toolDialog}
+          onClose={() => setToolDialog(null)}
+          onNumbers={(choice) =>
+            void rewriteDocument('쪽 번호 넣기', '쪽 번호를 넣었습니다.', (bytes) => addPageNumbers(bytes, choice))
+          }
+          onWatermark={(text) =>
+            void rewriteDocument('워터마크 넣기', '워터마크를 넣었습니다.', (bytes) =>
+              addWatermark(bytes, text, { fontBytes: eng?.getFontBytes() }),
+            )
+          }
+          onProtect={(password) => void handleProtect(password)}
+          onSignature={(dataUrl) => void handleSignature(dataUrl)}
+        />
       )}
 
       {printUrls && <PrintSheets urls={printUrls} />}

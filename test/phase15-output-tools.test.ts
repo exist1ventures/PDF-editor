@@ -53,7 +53,7 @@ it('leaves an image with transparency alone', () => {
   const before = engine.exportBytes();
   const after = compress(before);
   expect(difference(before, after)).toBeLessThan(0.5);
-  expect(openDoc(after).saveToBuffer('decompress').asString()).toContain('/SMask');
+  expect(openDoc(after).saveToBuffer('ascii').asString()).toContain('/SMask');
 });
 
 it('keeps a long watermark inside the page', () => {

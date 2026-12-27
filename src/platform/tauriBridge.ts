@@ -118,12 +118,26 @@ export async function pickImageFile(): Promise<OpenedFile | null> {
   return pickBrowserFile('image/png,image/jpeg');
 }
 
+export async function pickImageFiles(): Promise<Uint8Array[]> {
+  if (isTauriRuntime()) {
+    const selected = await open({
+      title: 'PDF로 만들 그림 선택',
+      multiple: true,
+      filters: [{ name: '이미지', extensions: ['png', 'jpg', 'jpeg'] }],
+    });
+    return Promise.all((selected ?? []).map(readLocalBytes));
+  }
+  const files = await pickBrowserFiles('image/png,image/jpeg', true);
+  return files.map((f) => f.bytes);
+}
+
 export async function savePdfAsDialog(
   bytes: Uint8Array,
   sourcePath: string | null,
   suggestedPath?: string,
   title = '다른 이름으로 저장',
   sourceFileName?: string | null,
+  type: { name: string; extension: string; mime: string } = { name: 'PDF 문서', extension: 'pdf', mime: 'application/pdf' },
 ): Promise<string | null> {
   const defaultPath =
     suggestedPath ??
@@ -137,7 +151,7 @@ export async function savePdfAsDialog(
     const targetPath = await save({
       title,
       defaultPath,
-      filters: [{ name: 'PDF 문서', extensions: ['pdf'] }],
+      filters: [{ name: type.name, extensions: [type.extension] }],
     });
     if (!targetPath) return null;
 
@@ -152,7 +166,7 @@ export async function savePdfAsDialog(
     return targetPath;
   }
 
-  const blob = new Blob([bytes.slice()], { type: 'application/pdf' });
+  const blob = new Blob([bytes.slice()], { type: type.mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -274,23 +288,26 @@ export function reportUnsaved(unsaved: boolean): void {
   if (isTauriRuntime()) void invoke('set_unsaved', { unsaved });
 }
 
-function pickBrowserFile(accept: string): Promise<OpenedFile | null> {
+async function pickBrowserFile(accept: string): Promise<OpenedFile | null> {
+  return (await pickBrowserFiles(accept, false))[0] ?? null;
+}
+
+function pickBrowserFiles(accept: string, multiple: boolean): Promise<OpenedFile[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
+    input.multiple = multiple;
     input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) {
-        resolve(null);
-        return;
-      }
-      const buf = await file.arrayBuffer();
-      resolve({
-        path: file.name,
-        name: file.name,
-        bytes: new Uint8Array(buf),
-      });
+      resolve(
+        await Promise.all(
+          Array.from(input.files ?? [], async (file) => ({
+            path: file.name,
+            name: file.name,
+            bytes: new Uint8Array(await file.arrayBuffer()),
+          })),
+        ),
+      );
     };
     input.click();
   });

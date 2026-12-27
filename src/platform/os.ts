@@ -4,6 +4,8 @@ export interface PlatformLabels {
   saveAsShortcut: string;
   viewShortcutSummary: string;
   undoShortcut: string;
+  searchShortcut: string;
+  copyShortcut: string;
   redoShortcut: string;
   pasteShortcut: string;
   boldShortcut: string;
@@ -32,6 +34,8 @@ export function getPlatformLabels(isMac = isMacPlatform()): PlatformLabels {
       saveAsShortcut: '⌘⇧S',
       viewShortcutSummary: '인쇄 ⌘P · 확대 ⌘+ · 축소 ⌘− · 폭 맞춤 ⌘0 · 쪽 넘기기 Page Up/Down',
       undoShortcut: '⌘Z',
+      searchShortcut: '⌘F',
+      copyShortcut: '⌘C',
       redoShortcut: '⌘⇧Z',
       pasteShortcut: '⌘V',
       boldShortcut: '⌘B',
@@ -54,6 +58,8 @@ export function getPlatformLabels(isMac = isMacPlatform()): PlatformLabels {
     saveAsShortcut: 'Ctrl+Shift+S',
     viewShortcutSummary: '인쇄 Ctrl+P · 확대 Ctrl++ · 축소 Ctrl+− · 폭 맞춤 Ctrl+0 · 쪽 넘기기 Page Up/Down',
     undoShortcut: 'Ctrl+Z',
+    searchShortcut: 'Ctrl+F',
+    copyShortcut: 'Ctrl+C',
     redoShortcut: 'Ctrl+Shift+Z',
     pasteShortcut: 'Ctrl+V',
     boldShortcut: 'Ctrl+B',

@@ -41,7 +41,7 @@ export function LimitsModal({ mode, onClose }: LimitsModalProps) {
 
         {mode === 'help' && (
           <p className="modal-sub" style={{ marginBottom: 16 }}>
-            단축키: 열기 {labels.openShortcut} · 저장 {labels.saveAsShortcut} · {labels.viewShortcutSummary} · 실행 취소 {labels.undoShortcut} · 다시 실행 {labels.redoShortcut} · 그림 붙여넣기 {labels.pasteShortcut} · 글자 서식 {labels.formatShortcutSummary} · 삭제 Delete
+            단축키: 열기 {labels.openShortcut} · 찾기 {labels.searchShortcut} · 고른 글자 복사 {labels.copyShortcut} · 저장 {labels.saveAsShortcut} · {labels.viewShortcutSummary} · 실행 취소 {labels.undoShortcut} · 다시 실행 {labels.redoShortcut} · 그림 붙여넣기 {labels.pasteShortcut} · 글자 서식 {labels.formatShortcutSummary} · 삭제 Delete
           </p>
         )}
 

@@ -4,12 +4,17 @@ import {
   type AnnotationRecord,
   type PdfEditorEngine,
   type PointTuple,
+  type QuadTuple,
   type RectTuple,
   type RgbColor,
 } from '../core/pdfEngine';
 import { createRichTextDoc, type RichTextDoc, type RichTextStyle } from '../core/richText';
 import { findTextLineAtPoint, type TextLineInfo } from '../core/textEdit';
+import type { FormFieldInfo } from '../core/forms';
+import type { PageLink } from '../core/outline';
+import { FormLayer } from './FormLayer';
 import { InlineTextBox } from './InlineTextBox';
+import { QuadMarks } from './QuadMarks';
 import { moveCropEdge, resizeFromCorner, type Corner, type Edge } from '../core/imageTransform';
 
 export type EditorTool =
@@ -21,7 +26,14 @@ export type EditorTool =
   | 'image'
   | 'ink'
   | 'highlight'
+  | 'note'
+  | 'redact'
   | 'edit-text';
+
+export interface TextSelection {
+  text: string;
+  quads: QuadTuple[];
+}
 
 export interface QuickTextSeed {
   id: number;
@@ -32,6 +44,12 @@ export interface QuickTextSeed {
 export interface CropRequest {
   id: number;
   annotIndex: number;
+}
+
+/** Boxes of the search results on one page; `current` are those of the result in use. */
+export interface SearchMarks {
+  all: QuadTuple[];
+  current: QuadTuple[];
 }
 
 interface PageCanvasProps {
@@ -46,6 +64,10 @@ interface PageCanvasProps {
   annotations: AnnotationRecord[];
   selectedAnnotIndex: number | null;
   textLines: TextLineInfo[];
+  links: PageLink[];
+  fields: FormFieldInfo[];
+  textSelection: TextSelection | null;
+  searchMarks: SearchMarks;
   quickTextSeed: QuickTextSeed | null;
   cropRequest: CropRequest | null;
   isDropHighlighted?: boolean;
@@ -67,16 +89,28 @@ interface PageCanvasProps {
   onResizeAnnot: (annotIndex: number, rect: RectTuple) => void;
   onCropAnnot: (annotIndex: number, crop: RectTuple) => void;
   onReplaceTextLine: (line: TextLineInfo, newText: string) => void;
+  onSelectText: (selection: TextSelection | null) => void;
+  onFollowLink: (link: PageLink) => void;
+  onAddNote: (at: PointTuple, text: string) => void;
+  onSetNoteText: (annotIndex: number, text: string) => void;
+  onRedact: (rect: RectTuple) => void;
+  onSetField: (index: number, value: string | boolean) => void;
 }
 
 type DragDraft =
   | { kind: 'square'; start: PointTuple; current: PointTuple }
   | { kind: 'line' | 'arrow'; start: PointTuple; current: PointTuple }
-  | { kind: 'highlight'; start: PointTuple; current: PointTuple }
+  | { kind: 'highlight' | 'redact' | 'select-text'; start: PointTuple; current: PointTuple }
   | { kind: 'ink'; points: PointTuple[] }
   | { kind: 'move-annot'; annotIndex: number; start: PointTuple; dx: number; dy: number }
   | { kind: 'resize-annot'; annotIndex: number; corner: Corner; origin: RectTuple; rect: RectTuple }
   | { kind: 'crop-edge'; edge: Edge };
+
+interface NoteSession {
+  annotIndex: number | null;
+  at: PointTuple;
+  value: string;
+}
 
 interface CropSession {
   annotIndex: number;
@@ -108,10 +142,11 @@ interface PagePreviewProps {
   zoom: number;
   width: number;
   height: number;
+  searchMarks: SearchMarks;
 }
 
 /** Read-only page in the scroll column; renders only near the viewport and frees its bitmap when far away. */
-export function PagePreview({ engine, pageIndex, revision, zoom, width, height }: PagePreviewProps) {
+export function PagePreview({ engine, pageIndex, revision, zoom, width, height, searchMarks }: PagePreviewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isNear, setIsNear] = useState(false);
 
@@ -139,6 +174,12 @@ export function PagePreview({ engine, pageIndex, revision, zoom, width, height }
   return (
     <div className="page-surface" style={{ width, height }}>
       <canvas ref={canvasRef} className="page-canvas" style={{ width, height }} />
+      {searchMarks.all.length > 0 && (
+        <svg className="page-overlay" viewBox={`0 0 ${width / zoom} ${height / zoom}`} aria-hidden="true">
+          <QuadMarks quads={searchMarks.all} className="mark-search" />
+          <QuadMarks quads={searchMarks.current} className="mark-search current" />
+        </svg>
+      )}
     </div>
   );
 }
@@ -155,6 +196,10 @@ export function PageCanvas({
   annotations,
   selectedAnnotIndex,
   textLines,
+  links,
+  fields,
+  textSelection,
+  searchMarks,
   quickTextSeed,
   cropRequest,
   isDropHighlighted = false,
@@ -176,6 +221,12 @@ export function PageCanvas({
   onResizeAnnot,
   onCropAnnot,
   onReplaceTextLine,
+  onSelectText,
+  onFollowLink,
+  onAddNote,
+  onSetNoteText,
+  onRedact,
+  onSetField,
 }: PageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -192,6 +243,8 @@ export function PageCanvas({
   );
   const [hoveredLineId, setHoveredLineId] = useState<string | null>(null);
   const [cropSession, setCropSession] = useState<CropSession | null>(null);
+  const [noteSession, setNoteSession] = useState<NoteSession | null>(null);
+  const [hoverCursor, setHoverCursor] = useState<'default' | 'text' | 'pointer'>('default');
 
   const defaultTextStyle: RichTextStyle = {
     fontFamily: 'sans',
@@ -205,8 +258,8 @@ export function PageCanvas({
 
   useEffect(() => {
     // Crop mode counts as inline editing: App then leaves keys, paste and page switching alone
-    onInlineEditingChange(inlineBox !== null || origEditPopover !== null || cropSession !== null);
-  }, [cropSession, inlineBox, onInlineEditingChange, origEditPopover]);
+    onInlineEditingChange(inlineBox !== null || origEditPopover !== null || cropSession !== null || noteSession !== null);
+  }, [cropSession, inlineBox, noteSession, onInlineEditingChange, origEditPopover]);
 
   // Render MuPDF pixmap onto HiDPI canvas (layout effect: real page size before first paint, no jump in the scroll column)
   useLayoutEffect(() => {
@@ -219,6 +272,7 @@ export function PageCanvas({
   useEffect(() => {
     setInlineBox(null);
     setOrigEditPopover(null);
+    setNoteSession(null);
     setDraft(null);
   }, [pageIndex]);
 
@@ -306,11 +360,28 @@ export function PageCanvas({
     return null;
   };
 
+  const linkAt = ([x, y]: PointTuple) =>
+    links.find(({ rect: [x0, y0, x1, y1] }) => x >= x0 && x <= x1 && y >= y0 && y <= y1);
+
+  /** Leaving the note keeps what was typed; an emptied note is removed. */
+  const commitNote = () => {
+    if (!noteSession) return;
+    setNoteSession(null);
+    const text = noteSession.value.trim();
+    if (noteSession.annotIndex === null) {
+      if (text) onAddNote(noteSession.at, text);
+    } else if (!text) {
+      onDeleteAnnot(noteSession.annotIndex);
+    } else if (text !== (annotations[noteSession.annotIndex]?.contents ?? '').trim()) {
+      onSetNoteText(noteSession.annotIndex, text);
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     if (origEditPopover) return;
     // If an inline text box is currently open, letting click bubble blurs & commits/deletes it cleanly
-    if (inlineBox) return;
+    if (inlineBox || noteSession) return;
 
     const pt = clientToPdfPoint(e.clientX, e.clientY);
     const handle = (e.target as Element).getAttribute('data-handle');
@@ -361,14 +432,24 @@ export function PageCanvas({
     if (tool === 'select') {
       const hitIdx = hitTestAnnot(pt);
       onSelectAnnot(hitIdx);
-      if (hitIdx !== null) {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        setDraft({ kind: 'move-annot', annotIndex: hitIdx, start: pt, dx: 0, dy: 0 });
-      }
+      onSelectText(null);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDraft(
+        hitIdx !== null
+          ? { kind: 'move-annot', annotIndex: hitIdx, start: pt, dx: 0, dy: 0 }
+          : { kind: 'select-text', start: pt, current: pt },
+      );
       return;
     }
 
-    if (tool === 'square' || tool === 'line' || tool === 'arrow' || tool === 'highlight') {
+    if (tool === 'note') {
+      e.preventDefault();
+      onSelectAnnot(null);
+      setNoteSession({ annotIndex: null, at: pt, value: '' });
+      return;
+    }
+
+    if (tool === 'square' || tool === 'line' || tool === 'arrow' || tool === 'highlight' || tool === 'redact') {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDraft({ kind: tool, start: pt, current: pt });
       return;
@@ -385,6 +466,17 @@ export function PageCanvas({
     if (tool === 'edit-text' && !draft) {
       const hit = findTextLineAtPoint(textLines, pt[0], pt[1], 4);
       setHoveredLineId(hit ? hit.id : null);
+    }
+    if (tool === 'select' && !draft) {
+      setHoverCursor(
+        hitTestAnnot(pt) !== null
+          ? 'default'
+          : linkAt(pt)
+            ? 'pointer'
+            : findTextLineAtPoint(textLines, pt[0], pt[1], 2)
+              ? 'text'
+              : 'default',
+      );
     }
 
     if (!draft) return;
@@ -408,6 +500,10 @@ export function PageCanvas({
       }
     } else {
       setDraft({ ...draft, current: pt });
+      if (draft.kind === 'select-text' && Math.hypot(pt[0] - draft.start[0], pt[1] - draft.start[1]) >= 3) {
+        const picked = engine.selectText(pageIndex, draft.start, pt);
+        onSelectText(picked.text ? picked : null);
+      }
     }
   };
 
@@ -427,6 +523,17 @@ export function PageCanvas({
     } else if (finished.kind === 'move-annot') {
       if (Math.hypot(finished.dx, finished.dy) >= 2) {
         onMoveAnnot(finished.annotIndex, finished.dx, finished.dy);
+      } else if (annotations[finished.annotIndex]?.kind === 'Note') {
+        const note = annotations[finished.annotIndex];
+        setNoteSession({ annotIndex: finished.annotIndex, at: [note.bounds[0], note.bounds[1]], value: note.contents ?? '' });
+      }
+    } else if (finished.kind === 'select-text') {
+      const link = Math.hypot(finished.current[0] - finished.start[0], finished.current[1] - finished.start[1]) < 3 && linkAt(finished.start);
+      if (link) onFollowLink(link);
+    } else if (finished.kind === 'redact') {
+      const [[ax, ay], [bx, by]] = [finished.start, finished.current];
+      if (Math.abs(bx - ax) >= 3 && Math.abs(by - ay) >= 3) {
+        onRedact([Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)]);
       }
     } else if (finished.kind === 'square') {
       const w = Math.abs(finished.current[0] - finished.start[0]);
@@ -503,7 +610,7 @@ export function PageCanvas({
   const strokeHex = rgbToHex(activeColor);
   const cursorForTool =
     tool === 'select'
-      ? 'default'
+      ? hoverCursor
       : tool === 'text' || tool === 'edit-text'
         ? 'text'
         : 'crosshair';
@@ -546,6 +653,10 @@ export function PageCanvas({
         onPointerUp={handlePointerUp}
         onDoubleClick={handleDoubleClick}
       >
+        <QuadMarks quads={searchMarks.all} className="mark-search" />
+        <QuadMarks quads={searchMarks.current} className="mark-search current" />
+        {textSelection && <QuadMarks quads={textSelection.quads} className="mark-selection" />}
+
         {tool === 'edit-text' &&
           textLines.map((line) => {
             const isHovered = hoveredLineId === line.id;
@@ -678,6 +789,17 @@ export function PageCanvas({
           />
         )}
 
+        {draft?.kind === 'redact' && (
+          <rect
+            x={Math.min(draft.start[0], draft.current[0])}
+            y={Math.min(draft.start[1], draft.current[1])}
+            width={Math.abs(draft.current[0] - draft.start[0])}
+            height={Math.abs(draft.current[1] - draft.start[1])}
+            fill="#111111"
+            fillOpacity={0.55}
+          />
+        )}
+
         {draft?.kind === 'highlight' && (
           <rect
             x={Math.min(draft.start[0], draft.current[0])}
@@ -700,6 +822,48 @@ export function PageCanvas({
           />
         )}
       </svg>
+
+      {tool === 'select' && !cropSession && (
+        <FormLayer fields={fields} zoom={zoom} onSetField={onSetField} onEditingChange={onInlineEditingChange} />
+      )}
+
+      {noteSession && (
+        <div
+          className="inline-editor-popover"
+          style={{
+            left: Math.max(8, Math.min(displayWidth - 280, noteSession.at[0] * zoom)),
+            top: Math.max(8, Math.min(displayHeight - 190, noteSession.at[1] * zoom + 26)),
+          }}
+        >
+          <label className="inline-editor-label" htmlFor="note-text">
+            메모
+          </label>
+          <textarea
+            id="note-text"
+            className="inline-editor-input"
+            rows={4}
+            autoFocus
+            value={noteSession.value}
+            onChange={(e) => setNoteSession({ ...noteSession, value: e.target.value })}
+            onBlur={commitNote}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                setNoteSession(null);
+              }
+            }}
+          />
+          {/* The buttons must not take the focus: leaving the text saves it. */}
+          <div className="inline-editor-actions" onMouseDown={(e) => e.preventDefault()}>
+            <button type="button" className="tool-btn outline" onClick={() => setNoteSession(null)}>
+              취소
+            </button>
+            <button type="button" className="tool-btn primary" onClick={commitNote}>
+              저장
+            </button>
+          </div>
+        </div>
+      )}
 
       {inlineBox && (
         <InlineTextBox

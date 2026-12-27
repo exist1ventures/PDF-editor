@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { OutlineEntry } from '../core/outline';
 
 export interface ThumbnailEntry {
   index: number;
@@ -11,6 +12,7 @@ export interface ThumbnailEntry {
 
 interface ThumbnailSidebarProps {
   thumbnails: ThumbnailEntry[];
+  outline: OutlineEntry[];
   currentPage: number;
   selectedPages: Set<number>;
   onSelectPage: (index: number) => void;
@@ -25,6 +27,7 @@ interface ThumbnailSidebarProps {
 
 export function ThumbnailSidebar({
   thumbnails,
+  outline,
   currentPage,
   selectedPages,
   onSelectPage,
@@ -36,6 +39,7 @@ export function ThumbnailSidebar({
   onMergePdfAfter,
   onSplitSelected,
 }: ThumbnailSidebarProps) {
+  const [showOutline, setShowOutline] = useState(false);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ index: number; x: number; y: number } | null>(null);
@@ -57,8 +61,21 @@ export function ThumbnailSidebar({
   return (
     <aside className="thumb-rail" aria-label="페이지 썸네일">
       <div className="thumb-header">
-        <span>페이지 ({thumbnails.length})</span>
-        <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>우클릭 · 끌기</span>
+        {outline.length > 0 ? (
+          <div className="rail-switch">
+            <button type="button" aria-pressed={!showOutline} onClick={() => setShowOutline(false)}>
+              페이지
+            </button>
+            <button type="button" aria-pressed={showOutline} onClick={() => setShowOutline(true)}>
+              목차
+            </button>
+          </div>
+        ) : (
+          <>
+            <span>페이지 ({thumbnails.length})</span>
+            <span style={{ fontSize: 11, color: 'var(--ink-muted)' }}>우클릭 · 끌기</span>
+          </>
+        )}
       </div>
 
       {selectedPages.size > 0 && (
@@ -69,7 +86,25 @@ export function ThumbnailSidebar({
         </div>
       )}
 
-      <div className="thumb-list">
+      {showOutline && outline.length > 0 && (
+        <nav className="outline-list" aria-label="목차">
+          {outline.map((entry, i) => (
+            <button
+              key={i}
+              type="button"
+              style={{ paddingLeft: 12 + entry.level * 12 }}
+              disabled={entry.pageIndex < 0}
+              title={entry.title}
+              onClick={() => onSelectPage(entry.pageIndex)}
+            >
+              <span>{entry.title || '제목 없음'}</span>
+              {entry.pageIndex >= 0 && <span>{entry.pageIndex + 1}</span>}
+            </button>
+          ))}
+        </nav>
+      )}
+
+      <div className="thumb-list" hidden={showOutline && outline.length > 0}>
         {thumbnails.map((thumb) => {
           const isCurrent = thumb.index === currentPage;
           const isChecked = selectedPages.has(thumb.index);

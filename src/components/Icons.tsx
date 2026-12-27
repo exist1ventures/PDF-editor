@@ -128,3 +128,36 @@ export const IconHelp = (p: IconProps) => (
     <circle cx="8" cy="11.2" r="0.5" fill="currentColor" />
   </Svg>
 );
+
+export const IconSearch = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="7" cy="7" r="4.5" />
+    <path d="M10.4 10.4L14 14" />
+  </Svg>
+);
+
+export const IconMore = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="3.5" cy="8" r="0.9" fill="currentColor" />
+    <circle cx="8" cy="8" r="0.9" fill="currentColor" />
+    <circle cx="12.5" cy="8" r="0.9" fill="currentColor" />
+  </Svg>
+);
+
+export const IconUp = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.5 10L8 5.5L12.5 10" />
+  </Svg>
+);
+
+export const IconDown = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M3.5 6L8 10.5L12.5 6" />
+  </Svg>
+);
+
+export const IconClose = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 4L12 12M12 4L4 12" />
+  </Svg>
+);
